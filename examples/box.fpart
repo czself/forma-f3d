@@ -1,0 +1,9 @@
+{
+  "profile": "rectangle",
+  "width": 100,
+  "height": 70,
+  "depth": 32,
+  "corner": 5,
+  "edge": 0,
+  "holes": []
+}

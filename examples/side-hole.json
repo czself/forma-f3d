@@ -1,0 +1,26 @@
+{
+  "operations": [
+    {
+      "type": "boss",
+      "x": 0,
+      "y": 0,
+      "diameter": 30,
+      "depth": 10
+    },
+    {
+      "type": "hole",
+      "x": 0,
+      "y": 0,
+      "diameter": 10,
+      "depth": 0
+    },
+    {
+      "type": "hole",
+      "face": "+X",
+      "y": 20,
+      "z": 6,
+      "diameter": 6,
+      "depth": 15
+    }
+  ]
+}

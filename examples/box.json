@@ -1,0 +1,7 @@
+{
+  "operations": [
+    {"type":"shell", "face":"+Z", "thickness":2},
+    {"type":"fillet", "face":"-Z", "radius":1},
+    {"type":"chamfer", "face":"+Z", "distance":0.4}
+  ]
+}

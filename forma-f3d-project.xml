@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-forma-f3d-project">
+    <comment>Forma + F3D project</comment>
+    <comment xml:lang="zh_CN">Forma + F3D 完整工程</comment>
+    <glob pattern="*.ff3d" weight="80"/>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+  <mime-type type="application/x-forma-f3d-assembly">
+    <comment>Forma + F3D assembly project</comment>
+    <comment xml:lang="zh_CN">Forma + F3D 装配工程</comment>
+    <glob pattern="*.ffasm" weight="80"/>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+  <mime-type type="application/x-forma-f3d-markup">
+    <comment>Forma + F3D markup</comment>
+    <comment xml:lang="zh_CN">Forma + F3D 看图批注</comment>
+    <glob pattern="*.ffmark" weight="80"/>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+  <mime-type type="application/x-solidworks-assembly">
+    <comment>SolidWorks assembly</comment>
+    <comment xml:lang="zh_CN">SolidWorks 装配体</comment>
+    <glob pattern="*.sldasm" weight="85"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+  <mime-type type="application/x-solidworks-part">
+    <comment>SolidWorks part</comment>
+    <comment xml:lang="zh_CN">SolidWorks 零件</comment>
+    <glob pattern="*.sldprt" weight="85"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+  <mime-type type="application/x-solidworks-drawing">
+    <comment>SolidWorks drawing</comment>
+    <comment xml:lang="zh_CN">SolidWorks 工程图</comment>
+    <glob pattern="*.slddrw" weight="85"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+  <mime-type type="application/vnd.step">
+    <comment>STEP model</comment>
+    <comment xml:lang="zh_CN">STEP 三维模型</comment>
+    <glob pattern="*.step" weight="80"/>
+    <glob pattern="*.stp" weight="80"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+</mime-info>

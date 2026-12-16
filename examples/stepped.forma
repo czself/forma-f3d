@@ -1,0 +1,11 @@
+units("mm")
+d1 = 64  # 下段直径
+h1 = 14  # 下段高度
+d2 = 42  # 中段直径
+h2 = 38  # 中段高度
+d3 = 28  # 上段直径
+h3 = 26  # 上段高度
+bore = 14  # 中心通孔直径
+z2 = h1 + h2
+z3 = z2 + h3
+shaft = revolve([(0,0),(d1/2,0),(d1/2,h1),(d2/2,h1),(d2/2,z2),(d3/2,z2),(d3/2,z3),(0,z3)],segs=96) | cut(cyl(bore/2,z3+2,segs=96,z0=-1)) | mat("blue_gray_metal",color=(0.32,0.42,0.52),metallic=0.75,roughness=0.28)

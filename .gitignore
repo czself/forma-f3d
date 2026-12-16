@@ -1,0 +1,46 @@
+# Local builds and installed dependencies
+/node_modules/
+/bin/step-tool
+/bin/step-tool.new
+/build/
+/dist/
+*.o
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# Local configuration and runtime data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite*
+*.db*
+*.log
+/docs/测试/
+/验证记录.md
+/.idea/
+/.vscode/
+*~
+.DS_Store
+
+# Keep private user projects out of version control
+/[Ff]orma[Ff]3[Dd]/
+/workspace/
+/output/
+/outputs/
+*.[sS][lL][dD][aA][sS][mM]
+*.[sS][lL][dD][pP][rR][tT]
+*.[sS][lL][dD][dD][rR][wW]
+*.ff3d
+*.ffasm
+*.ffmark
+*.[sS][tT][eE][pP]
+*.[sS][tT][pP]
+!/docs/示例/*.ff3d
+!/docs/示例/*.ffasm
+!/docs/示例/*.step

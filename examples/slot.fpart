@@ -1,0 +1,60 @@
+{
+  "profile": "rectangle",
+  "width": 120,
+  "height": 80,
+  "depth": 16,
+  "corner": 8,
+  "edge": 1,
+  "holes": [
+    {
+      "x": -40,
+      "y": -20,
+      "diameter": 10,
+      "depth": 0,
+      "counterbore": 16,
+      "counter_depth": 4,
+      "length": 0,
+      "angle": 0
+    },
+    {
+      "x": 40,
+      "y": -20,
+      "diameter": 10,
+      "depth": 0,
+      "counterbore": 16,
+      "counter_depth": 4,
+      "length": 0,
+      "angle": 0
+    },
+    {
+      "x": -40,
+      "y": 20,
+      "diameter": 10,
+      "depth": 0,
+      "counterbore": 16,
+      "counter_depth": 4,
+      "length": 0,
+      "angle": 0
+    },
+    {
+      "x": 40,
+      "y": 20,
+      "diameter": 10,
+      "depth": 0,
+      "counterbore": 16,
+      "counter_depth": 4,
+      "length": 0,
+      "angle": 0
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "diameter": 14,
+      "depth": 6,
+      "counterbore": 0,
+      "counter_depth": 0,
+      "length": 48,
+      "angle": 0
+    }
+  ]
+}

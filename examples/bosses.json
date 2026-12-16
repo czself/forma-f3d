@@ -1,0 +1,44 @@
+{
+  "operations": [
+    {
+      "type": "slot",
+      "x": 0,
+      "y": 0,
+      "diameter": 12,
+      "length": 42,
+      "angle": 0,
+      "depth": 5
+    },
+    {
+      "type": "boss",
+      "x": 0,
+      "y": 25,
+      "diameter": 12,
+      "depth": 6
+    },
+    {
+      "type": "boss",
+      "x": 0,
+      "y": -25,
+      "diameter": 12,
+      "depth": 6
+    }
+  ],
+  "originalBounds": {
+    "max": [
+      60,
+      40,
+      12
+    ],
+    "min": [
+      -60,
+      -40,
+      0
+    ],
+    "size": [
+      120,
+      80,
+      12
+    ]
+  }
+}

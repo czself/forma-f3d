@@ -1,0 +1,21 @@
+{
+  "name": "forma-f3d-bridge",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "forma-f3d": "bin/forma-f3d.mjs"
+  },
+  "dependencies": {
+    "forma-3d": "0.4.6"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "bin/forma-f3d-studio",
+    "mcp": "python3 bin/forma-f3d-mcp.py",
+    "test": "node --test tests/*.test.mjs && xvfb-run -a -s '-screen 0 1440x1000x24' env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u OPENAI_API_KEY -u FORMA_AI_COMMAND FORMA_TEST_FILE_UI=1 FORMA_READER_GUI=1 LP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python3 -m unittest discover -v -s tests && /usr/bin/python3 tests/mesh_checks.py -v",
+    "test:gui": "xvfb-run -a -s '-screen 0 1440x1000x24' sh tests/desktop-checks.sh"
+  }
+}
