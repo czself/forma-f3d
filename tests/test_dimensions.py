@@ -33,6 +33,22 @@ def sample():
 
 
 class DimensionTests(unittest.TestCase):
+    def test_installation_coordinates(self):
+        import numpy as np
+        from reference_frame import instance_pose, three_points, pose_record
+        base=three_points([10,20,0],[10,50,0],[0,30,0])
+        target=instance_pose([0,0,-1,0, 0,1,0,0, 1,0,0,0, .02,.04,.05,1])
+        pose=pose_record(base,target)
+        np.testing.assert_allclose(pose["translation_mm"],[20,-10,50])
+        np.testing.assert_allclose(base@pose["matrix_mm"],target,atol=1e-12)
+        np.testing.assert_allclose(pose["rpy_rad"],[0,math.pi/2,-math.pi/2],atol=1e-12)
+        np.testing.assert_allclose(pose["rotation_xyzw"],[.5,.5,-.5,.5])
+        self.assertTrue(pose["rpy_singular"])
+        with self.assertRaises(ValueError):
+            three_points([0,0,0],[0,0,2],[0,0,5])
+        with self.assertRaises(ValueError):
+            instance_pose(np.diag([-1,1,1,1]))
+
     def test_history_and_pending(self):
         h=sample()
         self.assertEqual(len(h.rows),2)

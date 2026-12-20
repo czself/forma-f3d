@@ -103,6 +103,10 @@ class Measurement(Measuring,tk.Frame):
         self.tools.pack(fill="both",expand=True)
         self.tools.refresh()
 
+    def installation(self):
+        from reference_frame import open_coordinates
+        return open_coordinates(self.app,measurement=self)
+
     def switch_mode(self,_):
         self.send("mode",MODE[self.mode.get()])
         self.change("cancel")
@@ -110,7 +114,8 @@ class Measurement(Measuring,tk.Frame):
     def start(self):
         app=self.app
         from mount_plate import from_measurement
-        app.switch(app.mode,self,[("返回三维",self.back),("孔位做板",lambda:from_measurement(self)),("俯视",lambda:self.send("view","top")),
+        app.switch(app.mode,self,[("返回三维",self.back),("孔位做板",lambda:from_measurement(self)),("安装坐标",self.installation),
+            ("俯视",lambda:self.send("view","top")),
             ("正视",lambda:self.send("view","front")),("右视",lambda:self.send("view","right")),
             ("左视",lambda:self.send("view","left")),("后视",lambda:self.send("view","back")),
             ("仰视",lambda:self.send("view","bottom")),("轴测",lambda:self.send("view","iso")),

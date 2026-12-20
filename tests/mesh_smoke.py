@@ -37,6 +37,16 @@ def exercise(ui,folder):
     m.choose_first()
     assert m.selected=={7}
     assert m.source_file().name=="层板.SLDPRT"
+    frame=m.coordinates()
+    assert [round(v,8) for v in frame.data["translation_mm"]]==[204,50,5]
+    frame.query.set("侧板-2")
+    frame.assign("a")
+    assert [round(v,8) for v in frame.data["translation_m"]]==[-.096,.05,0]
+    frame.swap()
+    assert [round(v,8) for v in frame.data["translation_mm"]]==[96,-50,0]
+    frame.copy(True)
+    assert frame.clipboard_get()=='<origin xyz="0.096 -0.05 0" rpy="0 0 0"/>'
+    frame.destroy()
     ui.pause(.18)
     m.buttons["元件资料"].invoke()
     ui.pause(.16)

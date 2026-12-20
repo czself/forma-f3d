@@ -145,7 +145,7 @@ class MeshPanel(MeshChannel,ttk.Frame):
         a=self.app
         self.init_views(self.source,"mesh")
         actions=[("返回三维",self.close),("框选部件",self.box_select),("全部显示",self.reset),("命名视图",self.views.open),("按原图显示",self.original),
-                 ("撤销显示",self.undo),("爆炸视图",self.explode),("装配编号图",self.numbered),("淡化其他",self.fade),
+                 ("撤销显示",self.undo),("爆炸视图",self.explode),("装配编号图",self.numbered),("安装坐标",self.coordinates),("淡化其他",self.fade),
                  ("近似测距",self.measure),("剖切",self.section),("边线",self.edges)]
         from sw_inspector import inspect_document
         if self.standalone:
@@ -389,6 +389,7 @@ class MeshPanel(MeshChannel,ttk.Frame):
         from sw_inspector import inspect_document
         menu.add_command(label="新窗口看所选网格",command=self.open_selection,accelerator="Ctrl + 回车",
                          state="normal" if self.selected and self.selected<=self.index.drawable else "disabled")
+        menu.add_command(label="安装坐标…",command=self.coordinates)
         menu.add_command(label="查看原件设计树",command=lambda:inspect_document(self.app,p),state="normal" if p else "disabled")
         for name,cb in (("单独打开原文件",self.app.browser.open_new),("打开所在文件夹",self.app.browser.open_folder),
                         ("另存原文件副本",self.app.browser.save_copy),("复制文件路径",self.app.browser.copy_path)):
@@ -647,6 +648,10 @@ class MeshPanel(MeshChannel,ttk.Frame):
         if self.measuring and action=="save" and self.dims.history.rows:
             return self.dims.save_png()
         return super().capture(action)
+
+    def coordinates(self):
+        from reference_frame import open_coordinates
+        return open_coordinates(self.app,self,self.dims if self.measuring else None)
 
     def measure(self):
         if self.amount:

@@ -33,6 +33,20 @@ def step(ui,source):
     assert m.tools.listbox.size()==3 and h.active==2
     assert "89.4427" in m.text() and "80 mm" not in m.text()
     ui.snap("145-多条测量")
+    frame=m.installation()
+    frame.pickers[0].set("1A")
+    frame.pickers[1].set("1B")
+    frame.pickers[2].set("2A")
+    frame.create("a")
+    assert frame.a=="world" and "直线" in frame.note.get()
+    frame.pickers[2].set("2B")
+    frame.create("a")
+    frame.select("3A")
+    frame.assign("b")
+    assert [round(v,3) for v in frame.data["translation_mm"]]==[0,40,0]
+    assert round(abs(frame.data["rotation_xyzw"][0]),4)==1
+    ui.snap("172-安装坐标")
+    frame.destroy()
     ui.button("轴测")
     ui.pause(.3)
     assert h.active==2 and "89.4427" in m.result.get()
