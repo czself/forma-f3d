@@ -29,7 +29,7 @@ def exercise(ui):
     assert len(dlg.parts)==1, dlg.note.get()
     ui.wait(lambda:dlg.view.window)
     with patch("layout_panel.filedialog.askopenfilenames",return_value=(str(top),)):
-        dlg.controls["＋ 添加 STEP"].invoke()
+        dlg.controls["＋ 添加零件"].invoke()
     idle()
     assert len(dlg.parts)==2 and dlg.selected==1,dlg.note.get()
     dlg.snap[2].invoke()

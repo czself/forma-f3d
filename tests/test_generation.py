@@ -199,7 +199,7 @@ class GenerationTests(unittest.TestCase):
         init,tools,offline,blocked,generated=[json.loads(s)["result"] for s in p.stdout.splitlines()]
         self.assertEqual(init["serverInfo"]["name"],"forma-f3d")
         self.assertEqual({t["name"] for t in tools["tools"]},{"build_model","generate_model","inspect_model","ask_drawing","compare_models",
-                    "assemble_models","extract_bodies","convert_model","modify_body","section_model"})
+                    "assemble_models","extract_bodies","convert_model","modify_body","section_model","build_sheet","read_sw_document","check_motion","static_study"})
         self.assertTrue(blocked["isError"])
         self.assertFalse(offline["isError"])
         info=json.loads(offline["content"][0]["text"])

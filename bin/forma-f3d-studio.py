@@ -399,6 +399,18 @@ class Studio(tk.Tk):
             original=self.sw_files.get(self.file,(self.file,))[0]
             if original.suffix.lower() in SUPPORTED and not original.is_relative_to(self.reference_dir.name):
                 actions=list(actions)+[("同窗对照",self.start_pair)]
+            if original.suffix.lower() in SW_MODEL|{".step",".stp",".pdf",".dxf",".svg"} and not original.is_relative_to(self.reference_dir.name):
+                from sw_drawing import companion_actions
+                actions=list(actions)+companion_actions(self,original)
+            if (original.suffix.lower()==".sldasm" and
+                    not any(label=="查看留存" for label,_ in actions) and
+                    not self.sw_files.get(self.file,(None,{}))[1].get("retained")):
+                from sw_retained import location
+                if location(original.resolve()).is_file():
+                    actions=list(actions)+[("查看留存",lambda:self.inspect_source(original,"sw_mesh",selection={"retained":True}))]
+            if original.suffix.lower() in SW_MODEL|{SW_DRAWING}:
+                from sw_inspector import inspect_document
+                actions=list(actions)+[("设计树",lambda:inspect_document(self,original))]
         self.ui.switch(surface,actions)
         self.update_idletasks()
 
@@ -510,7 +522,7 @@ class Studio(tk.Tk):
         path=dialog(parent=self,title="选择图片、模型或工程"+("（可多选）" if multiple else ""),filetypes=[
             ("全部文件", "*"), ("工程图纸", "*.pdf *.dxf *.svg *.PDF *.DXF *.SVG"), ("数据日志", "*.csv *.tsv *.CSV *.TSV"), ("图片", " ".join("*"+ext for ext in PICTURES)),
             ("SolidWorks 文件", "*.sldprt *.sldasm *.slddrw *.SLDPRT *.SLDASM *.SLDDRW"),
-            ("批注工程","*.ffmark *.FFMARK"), ("装配工程", "*.ffasm *.FFASM"), ("完整工程", "*.ff3d *.FF3D"), ("生成记录", "design.json"), ("零件工程", "*.fpart"), ("Forma 脚本", "*.forma"),
+            ("批注工程","*.ffmark *.FFMARK"), ("钣金工程","*.ffsheet *.FFSHEET"), ("装配工程", "*.ffasm *.FFASM"), ("完整工程", "*.ff3d *.FF3D"), ("生成记录", "design.json"), ("零件工程", "*.fpart"), ("Forma 脚本", "*.forma"),
             ("三维模型", "*.step *.stp *.stl *.glb *.gltf *.obj *.ply *.iges *.FCStd *.brep *.3mf *.3MF *.STEP *.STP *.STL")])
         if path and multiple:
             self.receive_files([Path(name) for name in path])
@@ -560,6 +572,9 @@ class Studio(tk.Tk):
             if suffix == ".ffmark":
                 self.markup_view(project=path)
                 return
+            if suffix == ".ffsheet":
+                self.start_sheet(path)
+                return
             if suffix == ".ffasm":
                 self.start_layout(project=path)
                 return
@@ -607,7 +622,9 @@ class Studio(tk.Tk):
                 if path.name.startswith("~$"):
                     self.status.set("这是 SolidWorks 的临时锁文件，请打开同名且不带 ~$ 的文件。")
                     return
-                quick=suffix==".sldasm" and path.stat().st_size>=2*1024*1024
+                from sw_retained import location
+                quick=suffix in SW_MODEL and (path.stat().st_size>=2*1024*1024 or
+                                               (suffix==".sldasm" and location(path.resolve()).is_file()))
                 self.inspect_source(path, "sw_mesh" if quick else "sw", selection="auto")
             elif suffix==".3mf":
                 self.inspect_source(path,"3mf")
@@ -674,7 +691,9 @@ class Studio(tk.Tk):
             self.browser.move(direction)
         elif self.mode == "view" and self.surface == self.picture:
             if self.file in self.sw_files:
-                self.browser.move(direction)
+                from sw_drawing import browse_sheet
+                if not browse_sheet(self,direction):
+                    self.browser.move(direction)
             elif self.file.suffix.lower() in DRAWINGS and self.drawing and self.drawing[2]>1:
                 self.turn_page(direction)
             else:
@@ -711,7 +730,22 @@ class Studio(tk.Tk):
             except OSError:
                 pass
 
-    def show_mesh_parts(self,path,source):
+    def load_mesh_selection(self,path):
+        from mesh_scene import Index
+        index=Index(path)
+        count=len(index.drawable)
+        notes=["仅含所选网格，尺寸为近似值。"]
+        if index.partial:
+            notes.append(f"{len(index.partial)} 个实例的网格不全。")
+        if index.recovered:
+            notes.append(f"{len(index.recovered)} 个实例为补显件。")
+        info=dict(type="mesh",selection=True,complete=False,count=count,expected=count,missing=0,
+                  notices=notes,gaps=len(index.partial),recovered=len(index.recovered))
+        self.sw_files[path]=(path,info)
+        self.file=path
+        self.show_model(path,"view")
+
+    def show_mesh_parts(self,path,source,measuring=False):
         if self.task:
             self.status.set("请等待当前任务完成。")
             return
@@ -721,6 +755,8 @@ class Studio(tk.Tk):
             self.error(f"无法读取装配树。请重新读取原件或使用普通看图模式。\n{exc}")
             return
         panel.start()
+        if measuring:
+            panel.measure()
 
     def show_sw(self, source, folder, info, reference=False):
         if info["type"]=="mesh":
@@ -736,6 +772,9 @@ class Studio(tk.Tk):
             self.file = path
             self.show_model(path,"view")
             return
+        if not reference and source.suffix.lower()==SW_DRAWING:
+            from sw_drawing import show_drawing
+            return show_drawing(self,source,folder,info)
         path = folder/"preview.png"
         self.sw_files[path] = source,info
         if reference:
@@ -756,6 +795,16 @@ class Studio(tk.Tk):
             self.status.set(f"{source.name}    没有读到可用的三维显示数据。当前为缩略图，可尝试“转为实体”。")
             return
         self.status.set(f"{source.name}    {note}    仅显示内嵌图片。三维测量请打开 STEP，清晰图纸请另存 PDF。")
+
+    def retain_view(self,source,path,info):
+        from sw_retained import location
+        if self.task:
+            return
+        replace=location(source.resolve()).exists()
+        detail="将替换这份装配的上次留存视图。" if replace else "可在引用文件丢失后单独查看。"
+        if messagebox.askyesno("留存三维",f"把当前三维网格和装配树保存到本机？{detail}\n"
+                    "不会包含原零件、精确实体或已有网格中缺少的内容。",parent=self):
+            self.inspect_source(path,"retain",display_path=source,selection=info)
 
     def sw_copy(self, path):
         source,info = self.sw_files[path]
@@ -779,7 +828,9 @@ class Studio(tk.Tk):
         if self.surface is not self.picture or self.task or self.reader:
             return
         actions=dict(self.ui.commands)
-        if "图层" in actions:
+        if "查图中文字" in actions:
+            actions["查图中文字"]()
+        elif "图层" in actions:
             actions["图层"]()
         elif "查找文字" in actions:
             if self.finder:
@@ -903,6 +954,8 @@ class Studio(tk.Tk):
     def history(self, redo):
         if self.measurement or self.ruler:
             return (self.measurement or self.ruler).change("redo" if redo else "undo")
+        if self.mesh_panel and self.mesh_panel.measuring and not self.reader:
+            return self.mesh_panel.dims.change("redo" if redo else "undo")
         if self.mesh_panel and not redo and not self.reader and self.focus_get() not in (self.mesh_panel.entry,self.mesh_panel.filter):
             self.mesh_panel.undo()
         if self.mode == "part":
@@ -917,7 +970,7 @@ class Studio(tk.Tk):
             self.design.sketch.configure(cursor="crosshair")
         self.switch("part", self.design.sketch, [
             ("新建草图", self.design.new), ("AI 修改", self.ask_part_ai), ("镜像孔槽", self.design.mirror),
-            ("重建三维",self.design.rebuild),("移动复制",self.design.move_dialog),("阵列",self.design.pattern),
+            ("重建三维",self.design.rebuild),("草图约束",self.design.relations),("尺寸配置",self.design.sizes),("移动复制",self.design.move_dialog),("阵列",self.design.pattern),
             ("撤销",self.design.undo),("重做",self.design.redo),
             ("两点测距", self.design.measure),
             ("导出 STEP", lambda: self.export(".step")), ("导出 STL", lambda: self.export(".stl")),
@@ -954,9 +1007,25 @@ class Studio(tk.Tk):
         if imported and not imported[1]["complete"]:
             source,info = imported
             if info["type"]=="mesh":
+                if info.get("selection"):
+                    actions=[("部件",lambda:self.show_mesh_parts(path,source)),
+                             ("近似测距",lambda:self.show_mesh_parts(path,source,True)),
+                             ("高清图册",lambda:self.inspect_source(path,"album",path)),
+                             ("另存 GLB",self.export),*actions,("全屏",self.fullscreen),
+                             ("问当前视图",lambda:self.read_view(path))]
+                    self.switch("view",self.viewport,actions)
+                    self.title(f"{path.stem}   ·   三维网格   ·   Forma + F3D")
+                    self.status.set(f"单独查看 {info['count']} 个部件    "+"   ".join(info["notices"]))
+                    self.viewport.open(path,assembly=info["count"]>1)
+                    return
                 hidden=info.get("hiddenCount",0)
                 all_parts=info.get("hiddenShown",False)
                 label="三维看图"
+                retained=info.get("retained")
+                config=info.get("configuration") if info.get("alternate") else None
+                def reload_mesh(show,refresh=False):
+                    self.inspect_source(source,"sw_mesh",selection={"configuration":config,"saved":not show,
+                                        "refresh":refresh,"original":not bool(retained) or refresh,"retained":bool(retained) and not refresh})
                 totals=f"{info['count']} / {info['expected']} 个实例"
                 if hidden:
                     label="含隐藏件" if all_parts else "原图显示"
@@ -967,15 +1036,32 @@ class Studio(tk.Tk):
                     else:
                         totals=f"原图 {info['count']}/{info['expected']}    已隐藏 {hidden} 个"
                     actions.insert(0,("按原图显示" if all_parts else "显示隐藏件",
-                        lambda:self.inspect_source(source,"sw_mesh",selection="saved" if all_parts else "all")))
+                        lambda:reload_mesh(not all_parts)))
                 actions.insert(int(bool(hidden)),("高清图册",lambda:self.inspect_source(path,"album",path)))
+                actions.insert(0,("近似测距",lambda:self.show_mesh_parts(path,source,True)))
                 if source.suffix.lower()==".sldasm":
+                    from sw_inspector import inspect_document
                     actions.insert(0,("部件",lambda:self.show_mesh_parts(path,source)))
+                    actions.insert(1,("装配明细",lambda:inspect_document(self,source,"bom")))
                 actions=self.browser.actions(source)+actions+[
                     ("全屏",self.fullscreen),("问当前视图",lambda:self.read_view(path)),
                     ("独立 F3D",lambda:self.external(path)),
-                    ("重新读取",lambda:self.inspect_source(source,"sw_mesh",selection="all" if all_parts else "saved")),
-                    ("转为实体",lambda:self.inspect_source(source,"sw"))]
+                    ("重新读取",lambda:reload_mesh(all_parts,True))]
+                if info.get("deferred"):
+                    actions.insert(0,("补查引用",lambda:reload_mesh(all_parts,True)))
+                if source.suffix.lower()==".sldasm" and not config:
+                    if retained:
+                        label="留存三维 "+retained
+                        totals=("历史三维 " if info.get("stale") else "留存三维 ")+retained+"    "+totals
+                        actions.insert(0,("看原文件",lambda:reload_mesh(all_parts,True)))
+                    else:
+                        if info.get("sourceStamp") and (all_parts or not hidden):
+                            actions.append(("留存三维",lambda:self.retain_view(source,path,info)))
+                if config:
+                    label=f"配置 {config}    ·    {label}"
+                    actions.insert(0,("保存时的配置",lambda:self.inspect_source(source,"sw_mesh",selection="all")))
+                else:
+                    actions.append(("转为实体",lambda:self.inspect_source(source,"sw")))
                 self.switch("view",self.viewport,actions)
                 self.title(f"{source.name}   ·   {label}   ·   Forma + F3D")
                 self.status.set(f"{totals}    左键旋转    滚轮缩放    "+"   ".join(info["notices"]))
@@ -1019,6 +1105,9 @@ class Studio(tk.Tk):
                 actions.insert(1,("版本对比",lambda:self.choose_compare(path,step)))
         has_step=step==path or linked
         if has_step:
+            if ((not imported or (imported[1]["bodies"]==1 and imported[1].get("complete"))) and
+                    (not record or record["metrics"]["bodies"]==1)):
+                actions.insert(0, ("静力分析",lambda:self.start_static(step)))
             actions.insert(0, ("剖面图",lambda:self.inspect_source(step,"section",path)))
             actions.insert(0, ("质量属性",lambda:self.inspect_source(step,"properties",path)))
             actions.insert(0, ("测量",lambda:Measurement(self,path,step).start()))
@@ -1216,6 +1305,9 @@ class Studio(tk.Tk):
     def ask_part_ai(self):
         if not self.design.apply() or not self.can_replace():
             return
+        self.compose_part_ai()
+
+    def compose_part_ai(self):
         self.ai_version += 1
         self.result = self.ai_record = self.ai_step = None
         self.refs.clear()
@@ -1298,14 +1390,28 @@ class Studio(tk.Tk):
                     command.append(work/"layers.json")
         is_sw = action in ("sw","sw_reference","sw_preview","sw_mesh")
         fallback = action=="sw" and selection=="auto" and path.suffix.lower() in SW_MODEL
+        if action=="retain":
+            metadata=work/"meta.json"
+            metadata.write_text(json.dumps(selection,ensure_ascii=False),encoding="utf-8")
+            command=[DRAW_PYTHON,"-I",BIN/"sw_retained.py",display_path.resolve(),path,metadata]
         if is_sw:
             imported = Path(self.reference_dir.name)/f"SolidWorks-{time.monotonic_ns()}"
             command = [DRAW_PYTHON, BIN/"sw_import.py",path,imported,
-                       "preview" if action in ("sw_reference","sw_preview") else "auto"]
+                       "preview" if action in ("sw_reference","sw_preview") else "open" if fallback else "auto"]
             if action=="sw_mesh":
                 command = [DRAW_PYTHON,"-I",BIN/"sw_mesh.py",path,imported]
-                if selection=="saved":
+                if selection in ("auto","fallback"):
+                    command.append("--fast")
+                if isinstance(selection,dict) and selection.get("refresh"):
+                    command.append("--refresh")
+                if isinstance(selection,dict) and selection.get("original"):
+                    command.append("--original")
+                if isinstance(selection,dict) and selection.get("retained"):
+                    command.append("--retained")
+                if selection=="saved" or (isinstance(selection,dict) and selection.get("saved")):
                     command.append("--saved")
+                if isinstance(selection,dict) and selection.get("configuration"):
+                    command.append("--configuration="+selection["configuration"])
         if action=="3mf":
             mesh=Path(self.reference_dir.name)/f"打印预览-{time.monotonic_ns()}.stl"
             command=[DRAW_PYTHON,BIN/"three_mf.py",path,mesh]
@@ -1338,6 +1444,8 @@ class Studio(tk.Tk):
             label="正在本机展开 3MF 打印网格"
         if action=="sw_mesh":
             label="正在读取 SolidWorks 三维显示数据"
+        if action=="retain":
+            label="正在本机留存可旋转的三维副本"
         if action=="album":
             label="正在本机生成高清图册"
         if action=="compare":
@@ -1370,9 +1478,20 @@ class Studio(tk.Tk):
             if self.file != initial or self.page_serial != view or version != self.ai_version:
                 return
             if process.returncode:
+                if action=="sw" and path.suffix.lower()==SW_DRAWING:
+                    from sw_drawing import missing_drawing
+                    return missing_drawing(self,path,reason[-250:])
                 if fallback:
                     return self.inspect_source(path,"sw_mesh",selection="fallback")
                 if action=="sw_mesh":
+                    if isinstance(selection,dict) and selection.get("retained"):
+                        self.status.set("留存视图无法打开，请检查本机存储或重新留存。")
+                        return
+                    if selection=="auto" and path.suffix.lower()==".sldprt":
+                        return self.inspect_source(path,"sw",selection="retry")
+                    if isinstance(selection,dict) and selection.get("configuration"):
+                        self.status.set("所选配置没有可核对的三维数据，已保留原视图。请检查引用和配置更新状态。")
+                        return
                     if (self.file in self.sw_files and self.sw_files[self.file][0]==path
                             and self.sw_files[self.file][1]["type"] in ("mesh","step")):
                         self.status.set("未能切换显示，已保留当前三维视图。")
@@ -1380,7 +1499,7 @@ class Studio(tk.Tk):
                     self.inspect_source(path,"sw_preview",selection=selection)
                     return
                 if action=="sw_preview" and selection!="fallback":
-                    self.inspect_source(path,"sw")
+                    self.inspect_source(path,"sw",selection="retry")
                     return
                 self.error(reason[-350:] or ("未能读取三维数据和内嵌图片。" if is_sw else
                            "无法渲染图纸。" if is_drawing else "无法检查此 STEP 文件。"))
@@ -1405,9 +1524,14 @@ class Studio(tk.Tk):
                             self.rendered_pages[ref.image]=(ref.source,ref.page,ref.total)
                     self.show_references(refs)
                     return
+                if action=="retain":
+                    size=json.loads(output)["size"]
+                    self.show_model(path,"view")
+                    self.status.set(f"已留存三维视图，约 {size/1024/1024:.1f} MiB。原文件未改。")
+                    return
                 if is_sw:
                     info=json.loads(output)
-                    if (action=="sw" and info["type"]=="picture" and self.file in self.sw_files
+                    if (action=="sw" and not info["complete"] and self.file in self.sw_files
                             and self.sw_files[self.file][0]==path and self.sw_files[self.file][1]["type"]=="mesh"):
                         self.status.set("实体转换未完成，已保留可以旋转的三维预览。")
                         return
@@ -1415,6 +1539,10 @@ class Studio(tk.Tk):
                         return self.inspect_source(path,"sw_mesh",selection="fallback")
                     info["quick"]=action=="sw_preview" and selection!="fallback"
                     self.show_sw(path,imported,info,action=="sw_reference")
+                    if (action=="sw_mesh" and isinstance(selection,dict) and selection.get("focus")):
+                        from sw_inspector import select_in_mesh
+                        self.show_mesh_parts(self.file,path)
+                        select_in_mesh(self,selection["focus"])
                     return
                 if is_drawing:
                     self.show_drawing(sheet if action in ("project","album") else path,preview,json.loads(output),
@@ -2008,6 +2136,28 @@ class Studio(tk.Tk):
             except (ValueError,OSError) as exc:
                 self.error(str(exc))
 
+    def start_static(self,step,owner=None):
+        from static_panel import StaticStudy
+        if getattr(self,"static_study",None):
+            self.static_study.lift()
+        else:
+            try:
+                self.static_study=StaticStudy(self,step,owner)
+            except (OSError,ValueError) as exc:
+                (owner.note if owner else self.status).set(str(exc))
+                return
+        return self.static_study
+
+    def start_sheet(self,source=None):
+        from sheet_panel import Sheet
+        if getattr(self,"sheet_panel",None):
+            self.sheet_panel.lift()
+        else:
+            self.sheet_panel=Sheet(self,source)
+            if source:
+                self.browser.remember(source)
+        return self.sheet_panel
+
     def start_layout(self,source=None,project=None,label=None):
         from layout_panel import Layout
         if self.task:
@@ -2077,7 +2227,15 @@ class Studio(tk.Tk):
                 try:
                     if Path(path).suffix.lower()!=self.file.suffix.lower():
                         raise ValueError(f"请使用 {self.file.suffix} 扩展名，以免覆盖其他格式的文件。")
-                    copy_original(self.file,Path(path))
+                    if self.sw_files.get(self.file,(None,{}))[1].get("selection"):
+                        from mesh_scene import Index
+                        index=Index(self.file)
+                        with tempfile.TemporaryDirectory(dir=Path(path).parent) as tmp:
+                            out=Path(tmp)/"selection.glb"
+                            index.subset(index.drawable,out)
+                            copy_original(out,Path(path))
+                    else:
+                        copy_original(self.file,Path(path))
                     self.status.set(f"已另存    {path}")
                 except (OSError,ValueError) as exc:
                     self.error(str(exc))
@@ -2168,6 +2326,12 @@ class Studio(tk.Tk):
         messagebox.showerror("Forma + F3D", text, parent=self)
 
     def close(self):
+        if getattr(self,"static_study",None):
+            self.static_study.close()
+        if getattr(self,"sheet_panel",None):
+            self.sheet_panel.close()
+            if self.sheet_panel:
+                return
         if self.task and not messagebox.askyesno("正在生成", "要取消当前任务并关闭吗？"):
             return
         if self.design.part != self.design.saved or self.design.modified() or self.editor.edit_modified():
@@ -2199,15 +2363,23 @@ class Studio(tk.Tk):
 if __name__ == "__main__":
     studio = Studio()
     if len(sys.argv) > 1:
-        if sys.argv[1]=="--step-stdin" and len(sys.argv)==3:
+        if sys.argv[1] in ("--step-stdin","--mesh-stdin") and len(sys.argv)==3:
             name=Path(sys.argv[2]).name
-            if not name.lower().endswith(".step"):
-                name="所选部件.step"
+            mesh=sys.argv[1]=="--mesh-stdin"
+            suffix=".glb" if mesh else ".step"
+            if not name.lower().endswith(suffix):
+                name="所选部件"+suffix
             selected=Path(studio.reference_dir.name)/name
             with selected.open("xb") as stream:
                 shutil.copyfileobj(sys.stdin.buffer,stream)
             sys.stdin.close()
-            studio.load(selected)
+            if mesh:
+                try:
+                    studio.load_mesh_selection(selected)
+                except (OSError,ValueError) as exc:
+                    studio.status.set("无法打开所选网格。"+str(exc)[:180])
+            else:
+                studio.load(selected)
         elif sys.argv[1]=="--pdf-page":
             try:
                 if len(sys.argv)!=4 or not sys.argv[2].isdecimal() or not 1<=int(sys.argv[2])<=999999:

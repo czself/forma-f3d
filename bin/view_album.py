@@ -112,11 +112,15 @@ def descriptions(info):
     enabled=info.get("hiddenShown",False)
     extra=hidden-info.get("hiddenMissing",0) if enabled else 0
     visible=info["expected"]-(hidden if enabled else 0)
+    if info.get("selection"):
+        return f"单独查看  {shown} 个实例","\n".join(info["notices"])
     lines=[f"原图可见  {shown-extra} / {visible}"]
     if hidden:
         lines.append(f"隐藏件  {extra} / {hidden}" if enabled else f"按原图隐藏  {hidden} 个")
     lines.append(f"已显示  {shown} 个实例")
     notes=[]
+    if info.get("retained"):
+        notes.append(f"留存三维  {info['retained']}")
     if info.get("missing"):
         kind="隐藏实例" if info.get("missing")==info.get("hiddenMissing") else "实例"
         notes.append(f"{info['missing']} 个{kind}没有可读网格。")

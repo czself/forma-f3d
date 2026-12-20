@@ -19,8 +19,7 @@ def execute(cmd,payload=None):
     return result.stdout
 
 
-def preview(source,folder):
-    data=json.load(sys.stdin)
+def prepare(source,folder,data):
     ops=data["operations"]
     if not isinstance(ops,list) or len(ops)>64:
         raise ValueError("特征数量超过上限。")
@@ -34,6 +33,12 @@ def preview(source,folder):
             raise ValueError("无法读取用于预览的实体。")
         shutil.copyfile(source,base)
     features=[{k:v for k,v in op.items() if k!="suppressed"} for op in ops if not op.get("suppressed")]
+    return base,features
+
+
+def preview(source,folder):
+    data=json.load(sys.stdin)
+    base,features=prepare(source,folder,data)
     step=folder/"preview.step"
     if features:
         info=json.loads(execute([TOOL,"edit",base,step,folder/"preview.stl"],json.dumps(features)))["metrics"]

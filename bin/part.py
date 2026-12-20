@@ -103,6 +103,33 @@ class Part:
     corner: float = 8.0
     edge: float = 1.0
     holes: list[Hole] = field(default_factory=list)
+    constraints: list[dict] = field(default_factory=list)
+    active: str = "默认"
+    configurations: list[dict] = field(default_factory=list)
+
+    def configuration(self):
+        return dict(name=self.active,width=self.width,height=self.height,depth=self.depth,
+                    corner=self.corner,edge=self.edge)
+
+    def select_config(self,name):
+        if name==self.active:
+            return self
+        for i,row in enumerate(self.configurations):
+            if row["name"]==name:
+                others=self.configurations.copy()
+                others[i]=self.configuration()
+                return self.changed(active=name,configurations=others,**{k:v for k,v in row.items() if k!="name"})
+        raise ValueError("未找到指定的尺寸配置。")
+
+    def changed(self,**fields):
+        from sketch_relations import solve
+        updated=replace(self,**fields)
+        _numbers(updated.width,updated.height)
+        return solve(updated,self)
+
+    def constrain(self,indices,kind,value=None):
+        from sketch_relations import bind
+        return bind(self,kind,indices,value)
 
     def _clearance(self, x: float, y: float) -> float:
         """孔中心至外轮廓的有符号距离，轮廓内为正。"""
@@ -127,7 +154,7 @@ class Part:
         return indices
 
     def _with_holes(self, holes):
-        result = replace(self, holes=holes)
+        result = self.changed(holes=holes)
         result.validate()
         return result
 
@@ -264,6 +291,27 @@ class Part:
                 if hole.overlaps(self.holes[previous]):
                     raise ValueError(f"特征 {index} 与特征 {previous + 1} 重叠或相切。")
 
+        from sketch_relations import validate
+        validate(self)
+        if not isinstance(self.configurations,list) or len(self.configurations)>63:
+            raise ValueError("每个零件最多保存 64 种尺寸配置。")
+        names=set()
+        for row in [self.configuration(),*self.configurations]:
+            if not isinstance(row,dict) or row.keys()!=self.configuration().keys():
+                raise ValueError("请检查尺寸配置的名称和字段。")
+            name=row["name"]
+            if (not isinstance(name,str) or not name.strip() or name!=name.strip()
+                    or not name.isprintable() or len(name)>48 or name.casefold() in names):
+                raise ValueError("配置名请用不重复的 1 至 48 个可见字符。")
+            names.add(name.casefold())
+            _numbers(*(v for k,v in row.items() if k!="name"))
+        for row in self.configurations:
+            try:
+                # Share the sketch, re-solve driven dimensions against every size.
+                replace(self.select_config(row["name"]),configurations=[]).validate()
+            except ValueError as e:
+                raise ValueError(f"尺寸配置「{row['name']}」无法重建。{e}") from e
+
     def script(self) -> str:
         self.validate()
         lines = ['units("mm")']
@@ -293,12 +341,21 @@ class Part:
 
     def dumps(self) -> str:
         self.validate()
-        return json.dumps(asdict(self), indent=2, allow_nan=False) + "\n"
+        data=asdict(self)
+        if not self.constraints:
+            del data["constraints"]
+        if not self.configurations and self.active=="默认":
+            del data["configurations"],data["active"]
+        return json.dumps(data, indent=2, allow_nan=False) + "\n"
 
     @classmethod
     def loads(cls, text: str) -> "Part":
         try:
             data = json.loads(text)
+            if isinstance(data,dict):
+                data.setdefault("constraints",[])
+                data.setdefault("active","默认")
+                data.setdefault("configurations",[])
             if not isinstance(data, dict) or set(data) != {f.name for f in fields(cls)}:
                 raise ValueError
             if not isinstance(data["holes"], list):
@@ -313,3 +370,14 @@ class Part:
 
 def demo() -> Part:
     return Part(holes=[Hole(x, y, 10) for y in (-20, 20) for x in (-40, 40)])
+
+
+def linked_demo() -> Part:
+    """联动示例由本机草图生成，无需外部文件。"""
+    from sketch_relations import bind
+    p=demo()
+    for kind,ids in (("left",[0]),("bottom",[0]),("mirror_x",[0,1]),("mirror_y",[0,2]),
+                     ("mirror_x",[2,3]),("diameter",[0,1,2,3])):
+        p=bind(p,kind,ids)
+    return p.changed(configurations=[dict(p.configuration(),name="长板",width=160),
+                                     dict(p.configuration(),name="短板",width=100,depth=6)])

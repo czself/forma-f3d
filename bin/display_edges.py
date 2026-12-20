@@ -3,6 +3,24 @@ from vtkmodules.vtkFiltersCore import vtkCleanPolyData, vtkFeatureEdges
 from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
 
+def feature_edges(mesh):
+    clean = vtkCleanPolyData()
+    clean.SetInputData(mesh)
+    clean.SetTolerance(0.)
+    clean.ConvertPolysToLinesOff()
+    clean.ConvertLinesToPointsOff()
+    edges = vtkFeatureEdges()
+    edges.SetInputConnection(clean.GetOutputPort())
+    edges.BoundaryEdgesOn()
+    edges.FeatureEdgesOn()
+    edges.NonManifoldEdgesOff()
+    edges.ManifoldEdgesOff()
+    edges.SetFeatureAngle(29.)
+    edges.ColoringOff()
+    edges.Update()
+    return edges
+
+
 def edge_lines(actors):
     """Share edge buffers across repeated parts. Return None when over budget."""
     cache = {}
@@ -25,20 +43,7 @@ def edge_lines(actors):
         mapped.append(key)
 
     for key, mesh in cache.items():
-        clean = vtkCleanPolyData()
-        clean.SetInputData(mesh)
-        clean.SetTolerance(0.)
-        clean.ConvertPolysToLinesOff()
-        clean.ConvertLinesToPointsOff()
-        edges = vtkFeatureEdges()
-        edges.SetInputConnection(clean.GetOutputPort())
-        edges.BoundaryEdgesOn()
-        edges.FeatureEdgesOn()
-        edges.NonManifoldEdgesOff()
-        edges.ManifoldEdgesOff()
-        edges.SetFeatureAngle(29.)
-        edges.ColoringOff()
-        edges.Update()
+        edges = feature_edges(mesh)
         mapper = vtkPolyDataMapper()
         mapper.SetInputData(edges.GetOutput())
         mapper.ScalarVisibilityOff()

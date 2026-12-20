@@ -2,13 +2,15 @@
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-export function compilePart(text) {
+export function compilePart(text, previous) {
   const bridge = fileURLToPath(new URL("./part-bridge.py", import.meta.url));
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
     delete env.OPENAI_API_KEY;
     delete env.FORMA_AI_COMMAND;
-    const child = execFile("python3", [bridge], { env, timeout: 10000, maxBuffer: 1024 * 1024 },
+    const constrained = previous?.constraints?.length || previous?.active || previous?.configurations?.length;
+    const input = constrained ? JSON.stringify({previous, edit:JSON.parse(text)}) : text;
+    const child = execFile("python3", constrained ? [bridge, "--edit"] : [bridge], { env, timeout: 10000, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
           reject(new Error(error.code === 1 && !stderr.includes("Traceback") && stderr.trim()
@@ -22,7 +24,7 @@ export function compilePart(text) {
         }
       });
     child.stdin.on("error", () => {});
-    child.stdin.end(text);
+    child.stdin.end(input);
   });
 }
 
@@ -35,5 +37,5 @@ export async function amendStock(stock, patch) {
   }
   const changed = {...stock, ...patch};
   if (changed.profile === "circle") changed.height = changed.width;
-  return (await compilePart(JSON.stringify(changed))).part;
+  return (await compilePart(JSON.stringify(changed),stock)).part;
 }

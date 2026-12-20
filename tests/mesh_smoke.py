@@ -94,6 +94,35 @@ def exercise(ui,folder):
     m.fade()
     assert m.amount==.32
     ui.snap("83-分开展示")
+    report=m.numbered()
+    ui.wait(lambda:report.ready or (report.deadline is None and not report.job.proc))
+    assert report.ready and {row["key"] for row in report.rows}=={1,2},(report.note.get(),report.rows)
+    report.selected.set(False)
+    report.populate()
+    ui.wait(lambda:not report.job.proc)
+    assert report.ready and 3<=len(report.rows)<=8,report.note.get()
+    report.query.set("#2")
+    report.first_match()
+    ui.wait(lambda:report.current and report.current["id"]==2)
+    cx,cy,_=report.targets[1]
+    report.canvas.event_generate("<Button-1>",x=round(cx),y=round(cy))
+    ui.wait(lambda:report.current and report.current["id"]==1)
+    report.name.set("背板")
+    report.rename()
+    ui.wait(lambda:not report.job.proc)
+    assert report.ready and report.rows[0]["name"]=="背板"
+    ui.snap("171-装配编号图")
+    with ui.export_to(folder/"编号图.pdf"):
+        report.export()
+    with ui.export_to(folder/"编号表.csv"):
+        report.csv()
+    assert (folder/"编号图.pdf").read_bytes().startswith(b"%PDF")
+    assert "背板" in (folder/"编号表.csv").read_text()
+    key=report.current["key"]
+    report.locate()
+    assert m.selected=={key} and m.ghost
+    print("按编号搜索、图文互选、对应实例回到三维和导出 PDF / CSV 通过")
+    m.set_selection({1,2})
     m.fade()
     m.section()
     assert not m.amount

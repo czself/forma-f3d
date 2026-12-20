@@ -189,6 +189,9 @@ static json inspect_shape(const TopoDS_Shape& shape) {
 #include "exchange.hxx"
 #include "assembly.hxx"
 #include "pick_mesh.hxx"
+#include "mesh_gap.hxx"
+#include "sheet.hxx"
+#include "motion.hxx"
 #include "layout.hxx"
 #include "replace.hxx"
 #include "compare.hxx"
@@ -205,8 +208,24 @@ int main(int argc, char** argv) {
     if (cmd=="pick-mesh" && argc==4) {
       std::cout << write_pick_mesh(read_step(argv[2]),argv[3]).dump() << '\n';
       return 0;
+    } else if (cmd=="motion" && (argc==3 || argc==4)) {
+      auto spec=json::parse(std::cin);
+      std::cout << motion::analyze(read_step(argv[2]),spec,argc==4 ? argv[3] : "").dump() << '\n';
+      return 0;
+    } else if (cmd=="mesh-clearance" && argc==3) {
+      std::cout << meshgap::measure(argv[2],json::parse(std::cin)).dump() << '\n';
+      return 0;
     } else if (cmd=="replace-body" && argc==4) {
       std::cout << replace_body(argv[2],argv[3],json::parse(std::cin)).dump() << '\n';
+      return 0;
+    } else if (cmd=="feature-elements" && argc==3) {
+      const auto source=read_step(argv[2]);
+      const json edits=json::parse(std::cin);
+      if (!edits.is_array()) throw std::runtime_error("请提供有序的特征列表。");
+      std::cout << feature_elements(edits.empty()?source:machine(source,edits)).dump() << '\n';
+      return 0;
+    } else if (cmd=="mate-faces" && (argc==3 || argc==4)) {
+      std::cout << mate_faces(read_step(argv[2]),argc==4 ? argv[3] : "").dump() << '\n';
       return 0;
     } else if (cmd=="assemble" && argc==3) {
       std::cout << arrange_components(json::parse(std::cin),argv[2]).dump() << '\n';
@@ -214,6 +233,9 @@ int main(int argc, char** argv) {
     } else if (cmd=="exchange" && argc==4) {
       std::cout << exchange_file(argv[2],argv[3]).dump() << '\n';
       return 0;
+    } else if (cmd=="sheet" && argc==3) {
+      shape=folded::build(json::parse(std::cin));
+      save_step(shape,argv[2]);
     } else if (cmd=="part" && argc==3) {
       const json data=json::parse(std::cin);
       shape=from_part(data);

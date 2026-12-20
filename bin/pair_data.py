@@ -9,8 +9,8 @@ from references import DRAWINGS, PICTURES
 
 BIN=Path(__file__).resolve().parent
 SOLID={".step",".stp",".igs",".iges",".brep"}
-MODEL=SOLID|{".sldasm",".sldprt",".stl",".obj",".ply",".3mf",".glb",".ffasm",".ff3d",".fpart"}
-FLAT=DRAWINGS|PICTURES|{".ffmark"}
+MODEL=SOLID|{".sldasm",".sldprt",".stl",".obj",".ply",".3mf",".glb",".ffsheet",".ffasm",".ff3d",".fpart"}
+FLAT=DRAWINGS|PICTURES|{".ffmark",".slddrw"}
 SUPPORTED=MODEL|FLAT
 MB=1024*1024
 MAX_TRI=6_000_000
@@ -57,6 +57,11 @@ def prepare_model(path,work):
         project=work/"project"
         record=unpack_project(path,project)
         path=project/("model.step" if "model.step" in record["outputs"] else "model.glb")
+    elif kind==".ffsheet":
+        from sheet_metal import develop,load
+        spec=develop(load(path))["section"]
+        path=work/"folded.step"
+        step_call("sheet",path,data=spec)
     elif kind==".ffasm":
         from layout_model import unpack
         parts=unpack(path,work)
@@ -76,7 +81,7 @@ def prepare_model(path,work):
     elif kind in (".sldasm",".sldprt"):
         import sw_mesh
         try:
-            data=sw_mesh.load(path,work,include_hidden=False)
+            data=sw_mesh.load(path,work,include_hidden=False,retained=False)
         except (OSError,ValueError,ImportError,RuntimeError):
             raise ValueError("未读到可用于对照的保存网格，请先转换为 STEP。") from None
         path=work/"view.glb"
@@ -102,6 +107,9 @@ def prepare_model(path,work):
 def prepare_sheet(path,page,target):
     from PIL import Image,ImageOps
     kind=path.suffix.lower()
+    if kind==".slddrw":
+        from sw_drawing_data import prepare_pair_sheet
+        return prepare_pair_sheet(path,page,target)
     if kind in DRAWINGS:
         from drawing import preview
         info=preview(path,target,page)

@@ -143,6 +143,8 @@ struct WorkPlane {
 };
 
 #include "finish.hxx"
+#include "feature_profiles.hxx"
+#include "feature_elements.hxx"
 
 static TopoDS_Shape machine(const TopoDS_Shape& original, const json& features, bool native_part=false) {
   if (!features.is_array() || features.size()>(native_part?256u:64u))
@@ -164,6 +166,24 @@ static TopoDS_Shape machine(const TopoDS_Shape& original, const json& features, 
     std::string type=native_part?(number(feature,"length") ? "slot" : "hole"):feature.at("type").get<std::string>();
     if (!native_part && (type=="fillet" || type=="chamfer" || type=="shell")) {
       shape=finish_solid(shape,plane,feature,type);
+      volume=volume_of(shape);
+      continue;
+    }
+    if (!native_part && ff_elements::accepts(type)) {
+      try {
+        shape=ff_elements::build(shape,plane,feature,type);
+      } catch (const Standard_Failure&) {
+        throw std::runtime_error("边或面处理失败，请检查选择并减小尺寸。");
+      }
+      volume=volume_of(shape);
+      continue;
+    }
+    if (!native_part && ff_profile::accepts(type)) {
+      try {
+        shape=ff_profile::build(shape,plane,feature,top,base);
+      } catch(const Standard_Failure&) {
+        throw std::runtime_error("轮廓计算失败，请检查截面、位置和转角。");
+      }
       volume=volume_of(shape);
       continue;
     }

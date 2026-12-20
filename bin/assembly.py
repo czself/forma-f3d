@@ -120,6 +120,7 @@ class AssemblyPanel(ttk.Frame):
         self.app, self.path, self.step = app, path, step
         self.selection_note=None
         self.body_edit=None
+        self.study=None
         from pair_data import source_record
         try:
             self.stamp=source_record(step)
@@ -234,6 +235,8 @@ class AssemblyPanel(ttk.Frame):
             choices.add_command(label="框选部件",command=self.picker.box_select,accelerator="Shift + 拖动")
             choices.add_command(label="定位所选",command=lambda:self.picker.send("fit"),state="normal" if count else "disabled")
             choices.add_command(label="淡化其他",command=self.picker.fade)
+            if len(self.bodies)>1:
+                choices.add_command(label="运动检查",command=self.motion)
             choices.add_separator()
         for text,fn in (("单独看",self.isolate),("单独打开",self.open_selection),
                         ("元件资料",lambda:self.app.show_library(part=True)),
@@ -246,6 +249,20 @@ class AssemblyPanel(ttk.Frame):
         finally:
             choices.grab_release()
         return "break"
+
+    def motion(self):
+        if self.study:
+            self.study.lift()
+            return self.study
+        if len(self.bodies)<2 or not self.stamp or not self.box.get("valid"):
+            self.note.set("运动检查需要至少两个有效的 STEP 实体。")
+            return
+        if not self.picker or not self.picker.window:
+            self.note.set("请等部件点选视图加载完成。")
+            return
+        from motion_study import Study
+        self.study=Study(self)
+        return self.study
 
     def edit_body(self):
         if self.proc or self.app.task or self.app.reader:
@@ -548,6 +565,8 @@ class AssemblyPanel(ttk.Frame):
             self.log = None
 
     def close(self, restore=True):
+        if self.study:
+            self.study.close()
         if self.body_edit:
             self.body_edit.close(force=True)
         self.stop()

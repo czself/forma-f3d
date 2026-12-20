@@ -20,6 +20,7 @@ class MeshChannel:
         self.closed=False
         self.version=0
         self.views=None
+        self.numbering=None
         self.box_mode=False
 
     def launch(self,worker="mesh_view.py"):
@@ -155,6 +156,10 @@ class MeshChannel:
                     # Some OpenGL drivers write a diagnostic on standard output.
                     if line.startswith(b"{"):
                         event=json.loads(line)
+                        if "numbered" in event:
+                            if self.numbering:
+                                self.numbering.received(event)
+                            continue
                         if self.views and self.selection_event(event):
                             continue
                         if not self.views or not self.views.received(event):
@@ -169,6 +174,20 @@ class MeshChannel:
             return
         if not self.closed and self.proc:
             self.timer=self.after(38,self.poll)
+
+    def numbered(self):
+        if self.closed or not self.window or self.waiting or self.app.task or self.app.reader:
+            self.app.status.set("请先完成当前操作，等待部件视图就绪。")
+            return
+        if getattr(self,"measuring",False):
+            self.app.status.set("请先结束测量，再生成装配编号图。")
+            return
+        if self.numbering:
+            self.numbering.lift()
+        else:
+            from callout_panel import Numbered
+            self.numbering=Numbered(self)
+        return self.numbering
 
     def capture(self,action):
         if self.closed or not self.window or self.waiting or self.app.task:
@@ -209,6 +228,8 @@ class MeshChannel:
                             "点“提问”才会发送图片，原装配文件保留在本机。")
 
     def stop(self):
+        if self.numbering:
+            self.numbering.close()
         if self.views:
             self.views.shutdown()
         for name in ("timer","sender","resize_id","filter_id","_drag_timer","idle_id"):

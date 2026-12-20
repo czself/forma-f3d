@@ -59,7 +59,7 @@ class Choose(tk.Toplevel):
                                ("state","来源",91)],app.scale_ui)
         self.table.configure(selectmode="browse")
         self.files=[p for p in targets(app) if p!=base]
-        if base.suffix.lower()==".pdf":
+        if base.suffix.lower() in (".pdf",".slddrw"):
             self.files.insert(0,base)
         for i,path in enumerate(self.files):
             self.table.insert("","end",iid=str(i),values=(path.name,path.suffix[1:].upper(),path.parent.name,
@@ -113,7 +113,7 @@ def start(app,other=None,base=None):
     page=app.drawing[1] if app.drawing and app.drawing[0]==base else 1
     try:
         specs=[source_record(base,page),source_record(other)]
-        if base.samefile(other) and base.suffix.lower() not in (".pdf",".dxf"):
+        if base.samefile(other) and base.suffix.lower() not in (".pdf",".dxf",".slddrw"):
             raise ValueError("请选择另一份图或模型。")
     except (OSError,ValueError) as exc:
         app.status.set(str(exc))

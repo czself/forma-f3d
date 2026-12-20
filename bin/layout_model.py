@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 
 from convert_model import publish
+import mate_rules
 
 MB = 1024 * 1024
 MAX_INPUT = 100 * MB
@@ -40,9 +41,10 @@ def checked(parts):
     if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_ITEMS:
         raise ValueError("一个装配需要 1 至 128 个实例。")
     for order, part in enumerate(parts):
-        if not isinstance(part, dict) or set(part) != KEYS:
+        if not isinstance(part, dict) or set(part) not in (KEYS, KEYS | {"mates", "spin"}):
             raise ValueError("装配位置记录不完整。")
         asset_path(".", part["asset"])
+        mate_rules.checked(part, order)
         name = part["name"]
         if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or
                 any(not c.isprintable() or c in "/\\" for c in name) or name in (".", "..")):
@@ -69,9 +71,10 @@ def remove(parts, which):
         raise ValueError("请先选一个零件。")
     result.pop(which)
     for part in result:
-        for rule in part["align"]:
+        for rule in part["align"] + part.get("mates", []):
             if rule and rule["index"] == which + 1:
-                raise ValueError(f"“{part['name']}”仍在参照它，请先解除相应的对齐。")
+                kind = "面配合" if "mates" in part else "对齐"
+                raise ValueError(f"“{part['name']}”仍在参照它，请先解除对应的{kind}。")
             if rule and rule["index"] > which + 1:
                 rule["index"] -= 1
     return result
@@ -83,6 +86,8 @@ def attach(parts, selected, reference, axis):
     if not 0 <= reference < selected < len(parts) or axis not in (0, 1, 2):
         raise ValueError("请选第二个或后面的零件。")
     part = proposed[selected]
+    if "mates" in part:
+        raise ValueError("请先解除该件的面配合，再使用外形对齐。")
     part["align"] = [{"index": reference + 1, "own": "min" if n == axis else "center",
                       "other": "max" if n == axis else "center"} for n in range(3)]
     part["offset"] = [0, 0, 0]
@@ -92,7 +97,8 @@ def attach(parts, selected, reference, axis):
 def ai_context(parts, metrics):
     # The assistant does not need filenames, full geometry, paths or user-defined labels.
     return [{"index": i, "size": b["size"], "min": b["min"], "max": b["max"],
-             "offset": p["offset"], "rotation": p["rotation"], "align": p["align"]}
+             "offset": p["offset"], "rotation": p["rotation"], "align": p["align"],
+             **(mate_rules.context(p) if "mates" in p else {})}
             for i, (p, b) in enumerate(zip(checked(parts), metrics["components"], strict=True), 1)]
 
 
@@ -107,10 +113,16 @@ def apply_plan(parts, plan):
     for change in updates:
         if (not isinstance(change, dict) or type(change.get("index")) is not int
                 or not 1 <= change["index"] <= len(parts) or change["index"] in used
-                or len(change) < 2 or set(change) - {"index", "offset", "rotation", "align"}):
+                or len(change) < 2):
             raise ValueError("AI 修改了不允许的字段，或零件编号重复。")
         used.add(change["index"])
-        result[change["index"] - 1].update({k: v for k, v in change.items() if k != "index"})
+        target = result[change["index"] - 1]
+        if "mates" in target:
+            mate_rules.adjust(target, change)
+        elif set(change) - {"index", "offset", "rotation", "align"}:
+            raise ValueError("该件没有面配合，或要求修改的字段不受支持。")
+        else:
+            target.update({k: copy.deepcopy(v) for k, v in change.items() if k != "index"})
     return checked(result)
 
 
@@ -188,7 +200,7 @@ def pack(folder, parts, target):
                 with source.open("rb") as inp, dest.open(source.name, "w") as out:
                     hashes[source.name] = copy_checked(inp, out, source.stat().st_size)
             dest.writestr("layout.json", json.dumps(
-                {"version": 1, "parts": parts, "sha256": hashes}, ensure_ascii=False, allow_nan=False))
+                {"version": 2 if any("mates" in p for p in parts) else 1, "parts": parts, "sha256": hashes}, ensure_ascii=False, allow_nan=False))
         publish(staged, target)
     return target
 
@@ -225,10 +237,12 @@ def unpack(file, folder):
                 raise ValueError("装配工程内的文件无效。")
             data = json.loads(archive.read("layout.json"))
             if (not isinstance(data, dict) or set(data) != {"version", "sha256", "parts"}
-                    or type(data["version"]) is not int or data["version"] != 1 or
+                    or type(data["version"]) is not int or data["version"] not in (1, 2) or
                     not isinstance(data["sha256"], dict)):
                 raise ValueError("不支持这个装配版本。")
             parts = checked(data["parts"])
+            if data["version"] == 1 and any("mates" in p for p in parts):
+                raise ValueError("旧版装配不能包含面配合，请重新导出工程。")
             targets = {asset_path(folder, part["asset"]) for part in parts}
             expected = {p.name for p in targets}
             if set(names) != expected | {"layout.json"} or set(data["sha256"]) != expected:

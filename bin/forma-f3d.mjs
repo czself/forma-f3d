@@ -143,7 +143,9 @@ async function saveScene(scene, outDir, mode, parent) {
       await writeFile(resolve(stage, "source.step"),scene.original);
       outputs.push("source.step");
       const features = { operations:scene.operations, originalBounds:scene.originalBounds, stock:scene.stock };
-      await writeFile(resolve(stage,"operations.json"), JSON.stringify(features,null,2)+"\n");
+      const record = JSON.stringify(features)+"\n";
+      if (Buffer.byteLength(record) > 256 * 1024) throw new Error("特征记录超过 256 KiB，请减少轮廓点或分步加工。");
+      await writeFile(resolve(stage,"operations.json"), record);
       outputs.push("operations.json");
     }
     if (scene.step?.length) {

@@ -22,7 +22,7 @@ MODELS = SW_MODEL | {
     ".spz", ".splat", ".mdl", ".gml",
 }
 SHEETS = DRAWINGS | {SW_DRAWING}
-PROJECTS = {".ffmark",".ffasm",".ff3d",".fpart",".forma"}
+PROJECTS = {".ffsheet",".ffmark",".ffasm",".ff3d",".fpart",".forma"}
 VIEWABLE = MODELS | SHEETS | PICTURES
 FILTERS = {"全部类型": VIEWABLE | PROJECTS, "工程": PROJECTS, "三维模型": MODELS, "工程图纸": SHEETS, "图片": PICTURES,
            "SolidWorks": SW_MODEL | {SW_DRAWING}, "STEP": {".step", ".stp"}}

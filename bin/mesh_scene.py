@@ -60,6 +60,11 @@ class Node:
     hidden: bool
     mesh: int
     bounds: tuple
+    excluded: bool = False
+    virtual: bool = False
+    reference: str = ""
+    partial: bool = False
+    recovered: str = ""
 
     @property
     def name(self):
@@ -128,6 +133,8 @@ class Index:
         self.branch_file={}
         self.drawable=set()
         self.unavailable=set()
+        self.partial=set()
+        self.recovered=set()
         self.stored=set()
         self.names={}
         self.primitives={}
@@ -165,12 +172,18 @@ class Index:
         if (not path or len(path)>50 or len(path)!=len(files) or path in self.paths
                 or not all(isinstance(name,str) and len(name)<2048 for name in (*path,*files))):
             raise ValueError("装配树中有不可靠的实例名。")
-        item=Node(k,path,files,str(entry.get("config","")),bool(entry.get("hidden")),mesh,box)
+        item=Node(k,path,files,str(entry.get("config","")),bool(entry.get("hidden")),mesh,box,
+                  bool(entry.get("excluded")),bool(entry.get("virtual")),str(entry.get("reference","")),
+                  bool(entry.get("partial")),str(entry.get("recovered") or ""))
         self.nodes[k]=item
         self.paths[path]=k
         self.part_files[item.name.casefold()].append(k)
-        self.names[k]=" ".join((*path,*files,item.config)).casefold()
+        self.names[k]=" ".join((*path,*files,item.config,item.reference)).casefold()
         if item.available:
+            if item.partial:
+                self.partial.add(k)
+            if item.recovered:
+                self.recovered.add(k)
             self.drawable.add(k)
             if not item.hidden:
                 self.stored.add(k)
@@ -186,6 +199,8 @@ class Index:
         return {k for k in (self.nodes if subset is None else subset) if all(word in self.names[k] for word in words)}
 
     def original(self,key,entries,root):
+        if isinstance(key,int) and self.nodes[key].virtual:
+            return None
         name=self.nodes[key].name if isinstance(key,int) else self.branch_file[key]
         if not name or "\\" in name or "/" in name or name.startswith(("~$",".")):
             return None
@@ -211,24 +226,37 @@ class Index:
             raise ValueError("显示缓冲区大小不匹配。")
         return self.offset+offset,n
 
+    def gap_input(self,keys):
+        if len(keys)!=2 or len(set(keys))!=2 or not set(keys).issubset(self.drawable):
+            raise ValueError("请选中两件带网格的零件。")
+        data=[]
+        for k in keys:
+            item=self.doc["nodes"][k]
+            xyz,_,faces,_=self.primitives[item["mesh"]]
+            data.append(dict(points=self.span(xyz),faces=self.span(faces),matrix=item["matrix"]))
+        return data
+
     def write_bom(self,target,visible):
         groups=Counter()
         actual=Counter()
         unavailable=Counter()
+        partial,recovered=Counter(),Counter()
         for k,n in self.nodes.items():
             key=n.name,n.config
             groups[key]+=1
             actual[key]+=int(k in visible)
             unavailable[key]+=int(not n.available)
+            partial[key]+=int(n.partial)
+            recovered[key]+=int(bool(n.recovered))
         with target.open("x",encoding="utf-8-sig",newline="") as stream:
             out=csv.writer(stream)
-            out.writerow(["序号","文件","配置","实例数","当前显示","无显示网格"])
+            out.writerow(["序号","文件","配置","实例数","当前显示","无显示网格","网格不全","补显实例"])
             for i,(key,number) in enumerate(sorted(groups.items()),1):
-                out.writerow([i,text_field(key[0]),text_field(key[1]),number,actual[key],unavailable[key]])
+                out.writerow([i,text_field(key[0]),text_field(key[1]),number,actual[key],unavailable[key],partial[key],recovered[key]])
         return len(groups)
 
-    def subset(self, ids, target):
-        """Pack only selected meshes and buffer ranges. Never attach unrelated bytes or local paths."""
+    def subset(self, ids, target, *, keep_tree=False, include_missing=True):
+        """Keep names only for internal view switching. Exports omit all assembly metadata."""
         ids=sorted(set(ids))
         if not ids or set(ids)-self.drawable:
             raise ValueError("请选择有网格的零件。")
@@ -267,7 +295,14 @@ class Index:
                            "material":materials[material]}
                 meshes[mesh]=len(scene["meshes"])
                 scene["meshes"].append({"primitives":[primitive]})
-            scene["nodes"].append({"mesh":meshes[mesh],"matrix":doc["nodes"][key]["matrix"]})
+            node={"mesh":meshes[mesh],"matrix":doc["nodes"][key]["matrix"]}
+            if keep_tree:
+                node["extras"]=doc["nodes"][key]["extras"]
+            scene["nodes"].append(node)
+        if keep_tree and include_missing:
+            lost=[n for n in doc.get("extras",{}).get("unavailable",[]) if not n.get("hidden")]
+            if lost:
+                scene["extras"]={"unavailable":lost}
         scene["buffers"][0]["byteLength"]=size
         raw=json.dumps(scene,separators=(",",":"),allow_nan=False).encode()
         raw+=b" "*(-len(raw)%4)

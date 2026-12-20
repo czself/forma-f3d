@@ -27,21 +27,22 @@ export async function readText(path, limit = 256 * 1024) {
   return (await readFile(path, "utf8")).replace(/^\uFEFF/, "").trim();
 }
 
-export async function parseDesign(reply) {
+export async function parseDesign(reply, previous) {
   if (Buffer.byteLength(reply) > 256 * 1024) throw new Error("生成的设计过大，请减少特征数量。");
   const block = reply.match(/```(?:forma(?:-pipe)?|json|text)?[ \t]*\r?\n?([\s\S]*?)```/i);
   const text = (block?.[1] ?? reply).trim();
   if (text.startsWith("{")) {
     let data;
     try { data = JSON.parse(text); } catch { throw new Error("零件参数需要完整的 JSON。"); }
-    if (!Object.hasOwn(data, "stock")) return compilePart(text);
+    if (!Object.hasOwn(data, "stock")) return compilePart(text, previous);
     if (Object.keys(data).some(k => !["stock","operations"].includes(k))) {
       throw new Error("组合零件请只提供 stock 和 operations。");
     }
     const operations = stepOperations(JSON.stringify({operations:data.operations}));
-    const stock = (await compilePart(JSON.stringify(data.stock))).part;
+    const stock = (await compilePart(JSON.stringify(data.stock), previous)).part;
     return { stock, operations };
   }
+  if (previous?.constraints?.length || previous?.active || previous?.configurations?.length) throw new Error("请保留原有孔槽的次序和几何约束，返回可编辑的完整 JSON。");
   if (/(\bload\s*\(|\bimport\s+|\brequire\s*\()/.test(text)) {
     throw new Error("AI 设计只能使用内置几何操作。");
   }
@@ -56,7 +57,10 @@ async function contextFor(basePath, original) {
   if (![".fpart", ".forma"].includes(type)) throw new Error("AI 修改需要 .fpart 工程或 .forma 脚本。");
   let source = original ?? await readText(basePath);
   if (!source) throw new Error("用于修改的设计是空的。");
-  if (type === ".fpart") source = JSON.stringify((await compilePart(source)).part);
+  if (type === ".fpart") {
+    const {active, configurations, ...part} = (await compilePart(source)).part;
+    source = JSON.stringify(part);
+  }
   return [
     "Edit the existing model below. Return the FULL revised design. Preserve all unrelated geometry,",
     "dimensions, materials, placement, and hole positions. Keep editable JSON when possible.",
@@ -86,11 +90,14 @@ export function verifyFeatures(design, result, requirements) {
 }
 
 export async function generateDesign({ imagePath, requirements, basePath, spec, render, progress, targets }) {
-  const original = targets ? await readText(basePath) : undefined;
+  const isPlate = basePath && extname(basePath).toLowerCase()===".fpart";
+  const original = targets || isPlate ? await readText(basePath) : undefined;
+  const previous = isPlate ? JSON.parse(original) : undefined;
   if (targets) progress("正在核对所选部件和原装配");
   const focus = targets ? await focusedEdit(original, targets, render) : null;
   const prompt = [
     GENERAL, spec, await contextFor(basePath, original), focus?.prompt,
+    previous?.constraints?.length ? "保留 constraints、孔槽编号及顺序。ids 为从 0 开始的孔号，新增孔放在末尾。只修改要求的尺寸，关联孔由本地求解器联动，不要删除或重排约束。" : "",
     imagePath ? "Study the supplied reference image. Use it for shape, proportions and colours. Explicit dimensions override inferences." : "",
     "User request:", requirements || "按参考图片生成三维模型。",
   ].filter(Boolean).join("\n");
@@ -100,7 +107,7 @@ export async function generateDesign({ imagePath, requirements, basePath, spec, 
     const reply = await requestModel({ imagePath, prompt: request });
     progress("正在校验尺寸和三维实体");
     try {
-      const design = focus ? focus.apply(reply) : await parseDesign(reply);
+      const design = focus ? focus.apply(reply) : await parseDesign(reply,previous);
       if (design.stock) {
         return { ...await buildStock(design.stock, design.operations), attempts: attempt };
       }

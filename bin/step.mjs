@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { amendStock, compilePart } from "./stock.mjs";
 import { requestModel } from "./ai-provider.mjs";
 import { buildScene } from "./scene.mjs";
-import { checkOperation, loadHistory, reviseOperations, REVISE, sameStep } from "./step-history.mjs";
+import { checkOperation, EXTRA_FEATURES, loadHistory, reviseOperations, REVISE, sameStep } from "./step-history.mjs";
 
 const TOOL = fileURLToPath(new URL("./step-tool", import.meta.url));
 const LOAD = 'units("mm")\npart = load("model.stl", yup=false) | mat("steel", color=(0.55,0.68,0.82), metallic=0.2, roughness=0.4)\n';
@@ -72,12 +72,13 @@ export const FEATURE_INSTRUCTIONS = String.raw`The optional "face" is the OUTWAR
 {"type":"fillet","face":"+Z","radius":2} (round the entire outer boundary of one planar end face)
 {"type":"chamfer","face":"-Z","distance":1} (equal distance chamfer on the outer boundary)
 {"type":"shell","face":"+Z","thickness":2} (remove the selected planar face and hollow inward with constant wall thickness)
-For fillet, chamfer and shell only: specify a positive size, face and optionally plane. No x,y,z,depth. Choose a single outward planar face at the current extreme in that direction, or use plane for an explicit coordinate. Inner hole edges are excluded. Put shell before details such as holes whenever possible. Do not apply an all-around treatment for a request to modify just one edge.`;
+For fillet, chamfer and shell only: specify a positive size, face and optionally plane. No x,y,z,depth. Choose a single outward planar face at the current extreme in that direction, or use plane for an explicit coordinate. Inner hole edges are excluded. Put shell before details such as holes whenever possible. Do not apply an all-around treatment for a request to modify just one edge.
+${EXTRA_FEATURES}`;
 const STEP_INSTRUCTIONS = [STEP_INTRO, FEATURE_INSTRUCTIONS,
 `If the request is impossible with these operations or requires changing existing dimensions, return {"unsupported":true}.`].join("\n");
 
 function operationData(text) {
-  if (text.length > 64000) throw new Error("操作列表过长，请减少特征数量。");
+  if (Buffer.byteLength(text) > 256 * 1024) throw new Error("操作列表过长，请减少特征数量。");
   const body = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "");
   let data;
   try { data = JSON.parse(body); }
@@ -187,7 +188,7 @@ export async function generateStep({basePath, historyPath, requirements, imagePa
         'To resize stock also include a sparse "stockSet" object, e.g. {"stockSet":{"depth":16}}.',
         "Only width (X), height (Y), depth (Z), corner and edge may change. For circle use width for diameter, omit height and corner. Never change the profile or existing stock bores.",
         "Stock bottom centre stays at (0,0,0). Keep other coordinates absolute unless asked to change. Through cuts automatically span the new thickness.",
-        "Original editable stock:",JSON.stringify(stock),
+        "Original editable stock:",JSON.stringify({...stock,active:undefined,configurations:undefined}),
       ].join("\n") : "Changes to original stock geometry are not available.",
       'If impossible return {"unsupported":true}.',
       "Original stock bounds:", JSON.stringify(originalBounds), "existingFeatures:",

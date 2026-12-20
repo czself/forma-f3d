@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import layout_model as model
+import mate_rules
 
 
 def _scalar(value):
@@ -42,6 +43,8 @@ def renamed(path):
 def replace_asset(parts,selected,asset,all_same=False,label=None):
     old=_part(parts,selected)["asset"]
     model.asset_path(".",asset)
+    changed={i+1 for i,p in enumerate(parts) if i==selected or (all_same and p["asset"]==old)}
+    mate_rules.protect_replacement(parts,changed)
     proposed=copy.deepcopy(parts)
     for index,p in enumerate(proposed):
         if index==selected or (all_same and p["asset"]==old):
@@ -92,6 +95,53 @@ def center(component):
     return [(lo+hi)/2 for lo,hi in zip(component["min"],component["max"])]
 
 
+def effective_angles(source, placed):
+    if "mates" not in source:
+        return list(source["rotation"])
+    return _spin(placed["matrix"], _matrix(2, 0))
+
+
+def detached(parts, report, selected):
+    """解除后保留本次求解得到的世界坐标位置。"""
+    source = _part(parts, selected)
+    item = model.empty_pose(source["asset"], source["name"])
+    info = report["components"][selected]
+    item["rotation"] = effective_angles(source, info)
+    item["offset"] = list(info["shift"])
+    proposed = copy.deepcopy(parts)
+    proposed[selected] = item
+    return model.checked(proposed)
+
+
+def with_mates(parts, report, selected, rules, spin=0):
+    """Seed free coordinates in the first reference's frame, preserving the current pose."""
+    source = _part(parts, selected)
+    if not rules:
+        return detached(parts, report, selected)
+    proposed = copy.deepcopy(parts)
+    target = proposed[selected]
+    target.update(mates=copy.deepcopy(rules), spin=spin, align=[None, None, None])
+    model.checked(proposed)
+    first = rules[0]["index"]
+    def datums(entries):
+        return [(m["index"], m["type"], m["own"], m["other"], m["flip"]) for m in entries]
+    if "mates" in source and datums(source["mates"]) == datums(rules):
+        return proposed
+    reference = report["components"][first-1]
+    placed = report["components"][selected]
+    if "origin" not in reference or "matrix" not in placed:
+        raise ValueError("几何工具未返回原件坐标，请先更新应用。")
+    pivot = placed["origin"]
+    inv = list(zip(*reference["matrix"]))
+    if source.get("spin") and "unspun" not in placed:
+        raise ValueError("几何工具未返回原始角度，请先更新应用。")
+    target["rotation"] = _spin(placed.get("unspun", placed["matrix"]), inv)
+    delta = [a+b-c-d for a,b,c,d in zip(pivot,placed["shift"],reference["origin"],reference["shift"])]
+    target["offset"] = [round(c + sum(u*v for u,v in zip(row,delta)) - p,9)
+                        for c,row,p in zip(reference["origin"],inv,pivot)]
+    return model.checked(proposed)
+
+
 def pattern(parts,report,selected,count,*,step=None,axis=2,origin=(0,0,0),arc=360.,
             follow=False,source_center=None):
     """Create independent positions, sharing exactly the same original STEP asset.
@@ -107,11 +157,12 @@ def pattern(parts,report,selected,count,*,step=None,axis=2,origin=(0,0,0),arc=36
     if report["bodies"]+placed["bodies"]*(count-1)>2000:
         raise ValueError("阵列后的实体总数不能超过 2000。")
     shift=placed["shift"]
+    angles0=effective_angles(source,placed)
     if step is None:
         if type(axis) is not int or axis not in (0,1,2) or not 0<abs(_scalar(arc))<=360.:
             raise ValueError("请选择旋转轴，覆盖角应在 ±360° 内且不为零。")
         origin=_vector(origin)
-        matrix=rotation_matrix(source["rotation"])
+        matrix=rotation_matrix(angles0)
         pivot=([p+t for p,t in zip(_vector(source_center),shift)] if follow else center(placed))
         radial=[p-o for p,o in zip(pivot,origin)]
         radial[axis]=0.
@@ -129,7 +180,7 @@ def pattern(parts,report,selected,count,*,step=None,axis=2,origin=(0,0,0),arc=36
     for i in range(1,count):
         postfix=f" · {i+1}"
         item=model.empty_pose(source["asset"],source["name"][:80-len(postfix)]+postfix)
-        item["rotation"]=list(source["rotation"])
+        item["rotation"]=list(angles0)
         if step is not None:
             delta=[i*d for d in step]
         else:

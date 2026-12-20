@@ -2,8 +2,10 @@
 // private copy. Neither the layout file nor an AI reply can supply a path.
 #include <gp_Ax1.hxx>
 #include <map>
+#include "mate.hxx"
 
-static TopoDS_Shape axis_place(const TopoDS_Shape& source,const json& spec,const json& reports,json& pose) {
+static TopoDS_Shape axis_place(const TopoDS_Shape& source,const json& spec,const json& reports,json& pose,
+                               gp_Trsf* matrix=nullptr) {
   auto solid=source;
   const auto object=bounds(source);
   auto center=[&](int i) {return .5*(object["min"][i].get<double>()+object["max"][i].get<double>());};
@@ -24,6 +26,7 @@ static TopoDS_Shape axis_place(const TopoDS_Shape& source,const json& spec,const
     gp_Trsf transform;
     transform.SetRotation(gp_Ax1(pivot,axes[i]),angle*std::acos(-1.)/180.);
     solid=BRepBuilderAPI_Transform(solid,transform,true).Shape();
+    if (matrix) matrix->PreMultiply(transform);
   }
   const auto rotated=bounds(solid);
   double shift[]={0,0,0};
@@ -49,7 +52,9 @@ static TopoDS_Shape axis_place(const TopoDS_Shape& source,const json& spec,const
   gp_Trsf move;
   move.SetTranslation(gp_Vec(shift[0],shift[1],shift[2]));
   auto result=BRepBuilderAPI_Transform(solid,move,true).Shape();
+  if (matrix) matrix->PreMultiply(move);
   pose=bounds(result);
+  if (matrix) ff_mate::report_transform(pose,pivot,*matrix);
   pose["shift"]={rounded(shift[0]),rounded(shift[1]),rounded(shift[2])};
   return result;
 }
@@ -60,6 +65,8 @@ static json arrange_components(const json& layout,const std::string& target) {
   if (std::filesystem::exists(target) || std::filesystem::is_symlink(target))
     throw std::runtime_error("请使用新的装配输出路径。");
   std::map<int,TopoDS_Shape> inputs;
+  std::vector<gp_Trsf> placed;
+  ff_mate::Catalogs indices;
   json reports=json::array();
   BRep_Builder builder;
   TopoDS_Compound assembly;
@@ -84,7 +91,11 @@ static json arrange_components(const json& layout,const std::string& target) {
     total+=solid_count(source);
     if(total>2000) throw std::runtime_error("装配中的实体总数不能超过 2000。");
     initial+=volume_of(source);
-    const auto part=axis_place(source,instance,reports,pose);
+    gp_Trsf transform;
+    const auto part=instance.contains("mates")
+      ? ff_mate::place(source,instance,layout,inputs,indices,placed,pose,transform)
+      : axis_place(source,instance,reports,pose,&transform);
+    placed.push_back(transform);
     pose["bodies"]=solid_count(part);
     builder.Add(assembly,part);
     reports.push_back(pose);

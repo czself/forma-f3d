@@ -52,6 +52,30 @@ def build_step_scene(step, folder):
 
 
 class StepView(AssemblyView):
+    def motion(self,ids,transform,highlight,fit):
+        moving=set(ids)
+        changed=moving|getattr(self,"moving",set())|set(getattr(self,"highlighted",[]))
+        self.highlighted=highlight
+        self.moving=moving
+        for k in changed:
+            matrix=self.actors[k].GetUserMatrix()
+            # STEP scene vertices already include original occurrence positions.
+            # Only the translation column changes units from mm to metres.
+            original=self.index.doc["nodes"][k]["matrix"]
+            for row in range(3):
+                for col in range(4):
+                    value=original[4*col+row]
+                    if k in moving:
+                        value=transform[row][col]*(.001 if col==3 else 1.)
+                    matrix.SetElement(row,col,value)
+            self.paint(k)
+        if highlight:
+            for k in highlight:
+                self.actors[k].GetProperty().SetColor(.94,.24,.08)
+        if fit:
+            self.fit()
+        self.renderer.ResetCameraClippingRange()
+
     def orient(self,name):
         positions = {"front":(0,-1,0),"back":(0,1,0),"right":(1,0,0),"left":(-1,0,0),
                      "top":(0,0,1),"bottom":(0,0,-1),"iso":(.72,-1,.76)}

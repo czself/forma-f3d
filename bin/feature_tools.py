@@ -13,6 +13,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from PIL import Image, ImageTk
+from feature_profiles import transform_profile
+from feature_elements import ELEMENTS
 
 AXES={"X":"yz","Y":"xz","Z":"xy"}
 
@@ -29,26 +31,35 @@ def seed_feature(hit):
     return values
 
 
-def copies(op,kind,count,u,v,angle=0):
+def copies(op,kind,count,u,v,angle=0,rows=1):
     """In-plane coordinates follow increasing world axes on either side of a solid."""
     if type(count) is not int or not 2<=count<=64 or not all(math.isfinite(t) and abs(t)<=1e6 for t in (u,v,angle)):
         raise ValueError("总数需为 2 到 64 的整数，参数须为有效数字。")
+    if (type(rows) is not int or rows<1 or count*rows>64 or
+            (kind!="grid" and rows!=1) or (kind=="grid" and (rows<2 or u==0 or v==0))):
+        raise ValueError("矩形阵列要求行、列各不少于 2，间距非零，总数最多 64 个。")
+    if op.get("type") in ELEMENTS:
+        raise ValueError("点选特征可在同一项中选多处。")
     x,y=AXES[op.get("face","+Z")[1]]
     a,b=op[x],op[y]
     result=[]
-    for i in range(1,count):
+    for i in range(1,count*rows):
         item=op.copy()
         if kind=="linear":
             m,n=a+i*u,b+i*v
+        elif kind=="grid":
+            m,n=a+(i%count)*u,b+(i//count)*v
         elif kind=="circular":
             t=i*angle
             c,s=math.cos(math.radians(t)),math.sin(math.radians(t))
             m=u+c*(a-u)-s*(b-v)
             n=v+s*(a-u)+c*(b-v)
+            transform_profile(item, rotation=t)
             if item["type"]=="slot":
                 item["angle"]=(op.get("angle",0)+t)%180
         elif kind in ("mirror-u","mirror-v") and count==2:
             m,n=(2*u-a,b) if kind=="mirror-u" else (a,2*v-b)
+            transform_profile(item, mirror=kind)
             if item["type"]=="slot":
                 item["angle"]=(-op.get("angle",0))%180
         else:
@@ -68,11 +79,14 @@ def repeat(dialog):
         dialog.hint.set("请先选要复制的特征，每版最多 64 个。")
         return
     op=dialog.operations[i]
+    if op["type"] in ELEMENTS:
+        dialog.hint.set("双击该特征，可继续点选边或面。")
+        return
     if op["type"] in ("shell","chamfer","fillet"):
         dialog.hint.set("抽壳和外缘处理作用于整个端面，无需阵列。")
         return
     x,y=AXES[op.get("face","+Z")[1]].upper()
-    names={"直线阵列":"linear","圆周阵列":"circular",f"关于 {x} 坐标镜像":"mirror-u",f"关于 {y} 坐标镜像":"mirror-v"}
+    names={"直线阵列":"linear","圆周阵列":"circular",f"关于 {x} 坐标镜像":"mirror-u",f"关于 {y} 坐标镜像":"mirror-v","矩形阵列":"grid"}
     form=tk.Toplevel(dialog)
     form.title("阵列和镜像")
     form.transient(dialog)
@@ -96,6 +110,8 @@ def repeat(dialog):
         specs={
             "linear":[("count","总数（含原件）",3),("u",x+" 间距",20),("v",y+" 间距",0)],
             "circular":[("count","总数（含原件）",4),("u","中心 "+x,0),("v","中心 "+y,0),("angle","每步角度 °","")],
+            "grid":[("count",x+" 列数（含原件）",2),("rows",y+" 行数",2),
+                    ("u",x+" 列间距",20),("v",y+" 行间距",20)],
             "mirror-u":[("u","镜像线 "+x,0)],
             "mirror-v":[("v","镜像线 "+y,0)]
         }[kind]
@@ -105,22 +121,28 @@ def repeat(dialog):
             e.grid(row=r,column=1,sticky="ew",padx=(8,0),pady=4)
             e.insert(0,default)
             form.entries[key]=e
-        text.set("角度留空时整圈均分。长圆槽随圆周转向，矩形始终沿坐标轴。"
-                 if kind=="circular" else "复制位置在原平面，单位 mm。每项均可单独修改。")
+        text.set({"circular":"角度留空时整圈均分。槽和轮廓随圆周转向，普通矩形不旋转。",
+                  "grid":"选中项位于第一行第一列。间距可填负值。每处均可单独编辑。"
+                 }.get(kind,"复制位置在原平面，单位 mm。每项均可单独修改。"))
     def close():
         form.destroy()
         dialog.grab_set()
-    def apply():
+    def apply(preview=False):
         try:
             raw={k:e.get().strip() for k,e in form.entries.items()}
             n=int(raw.get("count",2))
-            if n<2 or len(dialog.operations)+n-1>64:
+            rows=int(raw.get("rows",1))
+            if n<2 or rows<1 or len(dialog.operations)+n*rows-1>64:
                 raise ValueError("本次总数须大于 1，特征总量不能超过 64。")
             add=copies(op,names[mode.get()],n,float(raw.get("u",0)),float(raw.get("v",0)),
-                       float(raw.get("angle") or 360/n))
+                       float(raw.get("angle") or 360/n),rows)
         except (ValueError,OverflowError) as exc:
             text.set(str(exc) if str(exc) and not str(exc)[0].isascii() else "请输入有效数字，总数需为整数。")
             return
+        if preview:
+            items=dialog.operations[:i+1]+add+dialog.operations[i+1:]
+            form.check=Preview(dialog,parent=form,operations=items,index=i)
+            return form.check
         dialog.before_change()
         dialog.operations[i+1:i+1]=add
         dialog.refresh(i+1)
@@ -133,6 +155,8 @@ def repeat(dialog):
     ttk.Button(row,text="取消",command=close).pack(side="left")
     form.apply=ttk.Button(row,text="应用",command=apply,style="Primary.TButton")
     form.apply.pack(side="right")
+    form.preview=ttk.Button(row,text="三维预览",command=lambda:apply(True),width=-4)
+    form.preview.pack(side="right",padx=4)
     form.choice=choices
     form.mode=mode
     form.protocol("WM_DELETE_WINDOW",close)
@@ -142,11 +166,13 @@ def repeat(dialog):
 
 
 class Preview(tk.Toplevel):
-    def __init__(self,dialog):
-        super().__init__(dialog)
+    def __init__(self,dialog,*,parent=None,operations=None,index=None):
+        super().__init__(parent or dialog)
         self.dialog=dialog
+        self.operations=operations if operations is not None else dialog.operations
+        self.index=dialog.selected() if index is None else index
         self.title("本机预览")
-        self.transient(dialog)
+        self.transient(parent or dialog)
         self.grab_set()
         self.protocol("WM_DELETE_WINDOW",self.close)
         self.bind("<Escape>",lambda _:self.close())
@@ -173,10 +199,20 @@ class Preview(tk.Toplevel):
         self.start()
 
     def swap(self):
-        idx=self.dialog.selected()
+        idx=self.index
         if idx is None:
             return
-        self.axis=self.dialog.operations[idx].get("face","+Z") if self.axis=="iso" else "iso"
+        op=self.operations[idx]
+        if op["type"] in ELEMENTS and "face" not in op:
+            face="+Z"
+            if op.get("faces"):
+                normal=op["faces"][0][11:14]
+                i=max(range(3),key=lambda axis:abs(normal[axis]))
+                if abs(normal[i])>.999:
+                    face=("+" if normal[i]>0 else "-")+"XYZ"[i]
+        else:
+            face=op.get("face","+Z")
+        self.axis=face if self.axis=="iso" else "iso"
         self.direction.configure(text="轴测" if self.axis!="iso" else "正对特征")
         self.start()
 
@@ -193,7 +229,7 @@ class Preview(tk.Toplevel):
             env=os.environ.copy()
             for key in ("OPENAI_API_KEY","FORMA_AI_COMMAND"):
                 env.pop(key,None)
-            config={"operations":d.operations,"direction":self.axis,"stock":json.loads(d.stock.dumps()) if d.stock else None}
+            config={"operations":self.operations,"direction":self.axis,"stock":json.loads(d.stock.dumps()) if d.stock else None}
             with tempfile.TemporaryFile() as spec:
                 spec.write(json.dumps(config,allow_nan=False).encode())
                 spec.seek(0)
@@ -262,5 +298,5 @@ class Preview(tk.Toplevel):
     def close(self):
         self.stop()
         self.destroy()
-        self.dialog.grab_set()
+        self.master.grab_set()
 

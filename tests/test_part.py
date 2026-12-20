@@ -46,6 +46,23 @@ class PartTests(unittest.TestCase):
         slots = Part(holes=[Hole(24, 0, 4, length=20, angle=30), Hole(-24, 0, 6, length=14)])
         self.assertEqual(slots.relate([0, 1], "parallel").holes[1].angle, 30)
 
+    def test_constraints_follow_plate_and_hole_edits(self):
+        from dataclasses import replace
+        from sketch_relations import delete_holes
+        plate=(demo().constrain([0],"left").constrain([0],"bottom")
+               .constrain([0,1],"mirror_x").constrain([0,2],"mirror_y")
+               .constrain([2,3],"mirror_x").constrain([0,1,2,3],"diameter"))
+        shifted=Part.loads(plate.dumps()).changed(width=160,height=100)
+        resized=shifted.changed(holes=[*shifted.holes[:-1],replace(shifted.holes[-1],diameter=8)])
+        self.assertEqual(resized.holes,[Hole(x,y,8) for y in (-30,30) for x in (-60,60)])
+        with self.assertRaisesRegex(ValueError,"冲突"):
+            resized.translate(0,1,0)
+        removed=delete_holes(resized,[0])
+        self.assertEqual(removed.constraints[-1]["ids"],[0,1,2])
+        self.assertEqual(removed,Part.loads(removed.dumps()))
+        line=Part(holes=[Hole(x,0,5) for x in (-35,-5,35)]).constrain([0,1,2],"distribute_x")
+        self.assertEqual([h.x for h in line.translate(0,6,0).holes],[-29,3,35])
+
     def test_invalid_relations_preserve_original(self):
         plate = Part(holes=[Hole(0, 0, 12), Hole(0, 20, 4, length=10), Hole(0, -20, 6)])
         before = plate.dumps()

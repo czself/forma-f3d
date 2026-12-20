@@ -126,6 +126,11 @@ class Properties(tk.Toplevel):
         warning="装配圆柱面超过显示上限，表中仅含已读到的孔壁。" if m.get("cylindersTruncated") else ""
         ttk.Label(hole_page,text=warning+"按几何面列出，阶梯孔的各段可能分列。此表不能判断孔的类型或总数。",
                   foreground="#556b84",wraplength=round(app.scale_ui*750)).pack(anchor="w",pady=(0,8))
+        row=ttk.Frame(hole_page)
+        row.pack(fill="x",pady=(0,6))
+        self.plate_button=ttk.Button(row,text="选孔做安装板",style="Primary.TButton",command=self.mount)
+        self.plate_button.pack(side="left")
+        ttk.Label(row,text="按 Ctrl 选多行，同轴位置会自动合并。",foreground="#526783").pack(side="left",padx=8)
         self.holes=tree(hole_page,(("i","序号",55),("d","直径 mm",100),("h","轴向长度 mm",125),
               ("axis","轴向",65),("x","中心 X",130),("y","中心 Y",130),("z","中心 Z",130)),app.scale_ui)
         for i,c in enumerate(self.bores,1):
@@ -135,6 +140,15 @@ class Properties(tk.Toplevel):
         self.refresh()
         self.grab_set()
         entry.focus_set()
+
+    def mount(self):
+        from mount_plate import PlateWindow
+        rows=[self.bores[int(i)-1] for i in self.holes.selection()]
+        if not rows or len(rows)>512 or any(r["axis"] not in ("X","Y","Z") for r in rows):
+            self.message.set("请选择 1 至 512 行已知 X、Y 或 Z 轴向的圆孔。")
+            return
+        return PlateWindow(self.app,[dict(axis=c["axis"],point=c["center"],diameter=c["diameter"])
+                                     for c in rows],properties=self)
 
     def update_body(self,i):
         p=self.parts[i]

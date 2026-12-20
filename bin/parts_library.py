@@ -16,7 +16,7 @@ import uuid
 from references import DRAWINGS, PICTURES
 
 FILES=PICTURES | DRAWINGS | {".csv",".tsv",".step",".stp",".igs",".iges",".brep",".stl",".3mf",".glb",
-                            ".obj",".ply",".sldprt",".sldasm",".slddrw",".ffmark",".ff3d",".ffasm",".fpart"}
+                            ".obj",".ply",".sldprt",".sldasm",".slddrw",".ffmark",".ff3d",".ffsheet",".ffasm",".fpart"}
 KINDS=("数据手册","原理图","接线图","尺寸图","记录","其他")
 COLUMNS=("项目","名称","型号","数量","备注")
 TEMPLATE=(COLUMNS,("温室示例","温度记录器","TEMP-DEMO",1,"练习数据，导入前可删除本行"),

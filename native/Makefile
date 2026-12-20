@@ -8,7 +8,7 @@ else
 LDLIBS += $(addprefix -l,$(OCCT_LIBS))
 endif
 
-../bin/step-tool: step-tool.cpp exchange.hxx operations.hxx finish.hxx assembly.hxx pick_mesh.hxx layout.hxx replace.hxx compare.hxx probe.hxx projection.hxx section.hxx Makefile
+../bin/step-tool: step-tool.cpp exchange.hxx operations.hxx feature_profiles.hxx feature_elements.hxx finish.hxx assembly.hxx pick_mesh.hxx mesh_gap.hxx motion.hxx sheet.hxx layout.hxx mate.hxx replace.hxx compare.hxx probe.hxx projection.hxx section.hxx Makefile
 	$(CXX) $(CXXFLAGS) -isystem $(OCCT_INCLUDE) $< $(LDLIBS) -o $@.new
 	chmod 755 $@.new
 	mv $@.new $@

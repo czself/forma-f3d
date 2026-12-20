@@ -19,7 +19,10 @@ def segments(history):
         color=ORANGE if i==history.active else (BLUE,TEAL,PURPLE)[i%3]
         result.append(([p["point"] for p in pair],f"#{i+1}  "+history.caption(pair),color))
     if history.draft:
-        result.append(([history.draft["point"]],"A",ORANGE))
+        text="A"
+        if history.mesh and "diameter" in history.draft:
+            text+=f"   D ~ {history.draft['diameter']:.2f} mm"
+        result.append(([history.draft["point"]],text,ORANGE))
     return result
 
 

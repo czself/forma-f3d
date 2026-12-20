@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 MAX_SOURCE = 150 * 1024 * 1024
-VERSION = "sw-view-4"
+VERSION = "sw-view-5"
 
 
 def sources(src):
@@ -32,8 +32,10 @@ def sources(src):
     return paths
 
 
-def signature(src, files, include_hidden=True):
+def signature(src, files, include_hidden=True, configuration=None):
     digest = hashlib.sha256((VERSION + ("-all" if include_hidden else "-saved")).encode())
+    if configuration is not None:
+        digest.update(b"config\0"+configuration.encode()+b"\0")
     for name, p in [("",src),*sorted(files.items())]:
         if p is None:
             digest.update(os.fsencode(name))

@@ -36,7 +36,8 @@ def provider():
 if __name__ == "__main__":
     env = os.environ.copy()
     layout = sys.argv[1:] == ["ask-layout"]
-    ai_request = layout or sys.argv[1:2]==["ask"] or any(arg.split("=", 1)[0] in ("--image", "--prompt", "--prompt-file")
+    sheet = sys.argv[1:] == ["ask-sheet"]
+    ai_request = layout or sheet or sys.argv[1:2]==["ask"] or any(arg.split("=", 1)[0] in ("--image", "--prompt", "--prompt-file")
                      for arg in sys.argv[1:])
     if ai_request and not env.get("FORMA_AI_COMMAND"):
         endpoint, key = provider()
@@ -44,5 +45,5 @@ if __name__ == "__main__":
                    FORMA_AI_MODEL=env.get("FORMA_AI_MODEL") or "gpt-6.3-astra",
                    FORMA_AI_PROTOCOL=env.get("FORMA_AI_PROTOCOL") or "responses",
                    FORMA_AI_REASONING=env.get("FORMA_AI_REASONING") or "high")
-    script = Path(__file__).with_name("layout-ai.mjs" if layout else "forma-f3d.mjs")
-    os.execvpe("node", ["node", str(script), *([] if layout else sys.argv[1:])], env)
+    script = Path(__file__).with_name("layout-ai.mjs" if layout else "sheet-ai.mjs" if sheet else "forma-f3d.mjs")
+    os.execvpe("node", ["node", str(script), *([] if layout or sheet else sys.argv[1:])], env)

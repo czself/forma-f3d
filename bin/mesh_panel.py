@@ -1,9 +1,12 @@
 """装配树和点选。所有临时显示操作仅修改视图，保存原装配文件不受影响。"""
 
+import json
 import math
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import tkinter as tk
 from tkinter import ttk,filedialog
@@ -18,7 +21,8 @@ MUTED="#526783"
 class MeshPanel(MeshChannel,ttk.Frame):
     def __init__(self,app,path,source):
         index=Index(path)
-        originals=file_index(source)
+        self.standalone=source.suffix.casefold()==".glb"
+        originals={} if self.standalone else file_index(source)
         super().__init__(app.side,padding=(10,9))
         self.index=index
         self.originals=originals
@@ -33,6 +37,9 @@ class MeshPanel(MeshChannel,ttk.Frame):
         self.visible=set(index.drawable)
         self.selected=set()
         self.ghost=self.edge=self.measuring=False
+        self.dims=None
+        from geometry_job import Job
+        self.gap_job=Job(self,self.gap_done,self.gap_failed)
         self.amount=0.
         self.cut_axis=None
         self.stack=[]
@@ -56,7 +63,7 @@ class MeshPanel(MeshChannel,ttk.Frame):
         ttk.Button(top,text="返回",width=-4,command=self.close).pack(side="right")
         lookup=ttk.Frame(self)
         lookup.pack(fill="x",pady=(0,5))
-        self.filter=ttk.Combobox(lookup,values=("全部","显示中","已隐藏","原图隐藏","无网格"),state="readonly",
+        self.filter=ttk.Combobox(lookup,values=("全部","显示中","已隐藏","原图隐藏","无网格","网格不全","补显件"),state="readonly",
                                  width=7,textvariable=self.scope)
         self.filter.pack(side="right",padx=(5,0))
         self.entry=ttk.Entry(lookup,textvariable=self.search)
@@ -77,8 +84,8 @@ class MeshPanel(MeshChannel,ttk.Frame):
         tools.pack(fill="x")
         for row,entries in enumerate([
             [("单独看",self.isolate),("隐藏",self.hide),("显示",self.reveal),("恢复",self.reset)],
-            [("同名件",self.select_same),("定位",self.zoom),("原文件",self.open_source),("更多",self.menu)],
-            [("导出所选",self.export),("清单 CSV",self.bom),("AI 看所选",self.ask_selection)]
+            [("同名件",self.select_same),("定位",self.zoom),("另开",self.open_selection),("更多",self.menu)],
+            [("原文件",self.open_source),("导出所选",self.export),("清单 CSV",self.bom),("AI 看所选",self.ask_selection)]
         ]):
             stride=12//len(entries)
             for col,(label,command) in enumerate(entries):
@@ -124,6 +131,7 @@ class MeshPanel(MeshChannel,ttk.Frame):
         tree.bind("<<TreeviewSelect>>",self.changed)
         tree.bind("<Double-Button-1>",self.double)
         tree.bind("<Return>",lambda _:self.isolate())
+        tree.bind("<Control-Return>",self.open_selection)
         tree.bind("<Button-3>",self.menu)
         tree.bind("<Delete>",lambda _:self.hide())
         tree.bind("i",lambda _:self.isolate())
@@ -137,15 +145,27 @@ class MeshPanel(MeshChannel,ttk.Frame):
         a=self.app
         self.init_views(self.source,"mesh")
         actions=[("返回三维",self.close),("框选部件",self.box_select),("全部显示",self.reset),("命名视图",self.views.open),("按原图显示",self.original),
-                 ("撤销显示",self.undo),("爆炸视图",self.explode),("淡化其他",self.fade),
+                 ("撤销显示",self.undo),("爆炸视图",self.explode),("装配编号图",self.numbered),("淡化其他",self.fade),
                  ("近似测距",self.measure),("剖切",self.section),("边线",self.edges)]
+        from sw_inspector import inspect_document
+        if self.standalone:
+            if len(self.index.drawable)>=2:
+                actions.append(("两件间距",self.gap))
+        else:
+            actions.append(("设计树",lambda:inspect_document(a,self.source)))
+        if self.source.suffix.casefold()==".sldasm":
+            actions.extend([("装配明细",lambda:inspect_document(a,self.source,"bom")),
+                            ("两件间距",self.gap)])
         actions.extend((t,lambda name=v:self.send("view",name)) for t,v in [
-            ("正视","front"),("右视","right"),("俯视","top"),("轴测","iso"),("正交","ortho"),("复位","iso")])
+            ("正视","front"),("右视","right"),("俯视","top"),("轴测","iso"),("正交","ortho"),("复位","iso"),
+            ("后视","back"),("左视","left"),("仰视","bottom")])
         actions.extend([("问当前视图",lambda:self.capture("ask")),("存图",lambda:self.capture("save")),
                         ("全屏",a.fullscreen)])
         a.switch("view",self.canvas,actions)
         a.mesh_panel=self
-        a.title(f"{self.source.name}   ·   部件   ·   Forma + F3D")
+        data=a.sw_files.get(self.path,(None,{}))[1]
+        suffix=("历史三维 " if data.get("stale") else "留存三维 ")+data["retained"]+"   ·   " if data.get("retained") else ""
+        a.title(f"{self.source.name}   ·   {suffix}部件   ·   Forma + F3D")
         a.side.configure(width=round(330*a.scale_ui))
         a.side.pack(side="left",fill="y",before=a.stage)
         self.pack(fill="both",expand=True)
@@ -165,7 +185,7 @@ class MeshPanel(MeshChannel,ttk.Frame):
         tree=self.tree
         filters={"显示中":self.visible,"已隐藏":self.index.drawable-self.visible,
                  "原图隐藏":{k for k,n in self.index.nodes.items() if n.hidden},
-                 "无网格":self.index.unavailable}
+                 "无网格":self.index.unavailable,"网格不全":self.index.partial,"补显件":self.index.recovered}
         subset=filters.get(self.scope.get())
         query=self.search.get()
         matches=self.index.find(query,subset)
@@ -214,8 +234,9 @@ class MeshPanel(MeshChannel,ttk.Frame):
             if isinstance(entry,int):
                 show=entry in self.visible
                 missing=entry in self.index.unavailable
-                label="无网格" if missing else "显示" if show else "隐藏"
-                tags=("missing",) if missing else () if show else ("hidden",)
+                partial=entry in self.index.partial
+                label="无网格" if missing else "隐藏" if not show else "不全" if partial else "补显" if entry in self.index.recovered else "显示"
+                tags=("missing",) if missing or partial else () if show else ("hidden",)
             else:
                 members=self.index.branches[entry]
                 label=str(sum(k in self.visible for k in members))+" / "+str(len(members))
@@ -255,18 +276,28 @@ class MeshPanel(MeshChannel,ttk.Frame):
         if len(s)==1:
             node=self.index.nodes[next(iter(s))]
             status="原图隐藏" if node.hidden else "原图显示"
+            source={"retained":"上次引用","part":"原零件","solid":"实体","subassembly":"子装配"}.get(node.recovered)
+            if source:
+                status+=" · "+source+"补显"
+            if node.partial:
+                status+=" · 网格不全"
             config=(" · "+node.config[:18]) if node.config else ""
             self.info.set(f"{node.name[:32]}\n{status}{config}")
-            self.tip.set("可双击单独看，也可点“原文件”另开窗口。" if node.available else
+            self.tip.set("双击单独看，点「另开」可与总装并排查看。" if node.available else
                          "此实例没有可读网格。仍可尝试打开原文件。")
+            if node.partial:
+                self.tip.set("此处网格不完整，外形可能失真。请检查原零件或 STEP。")
         elif s:
             self.info.set(f"已选 {len(s)} 个实例    当前可见 {len(s&self.visible)} 个\n"
                           f"对应 {len({self.index.nodes[k].name for k in s})} 个零件文件")
+            if len(s)==2 and s<=self.visible:
+                self.tip.set("点「两件间距」可在原装配位置估算两个网格的最近距离。")
         else:
             self.info.set(f"在图中单击或从树中选择\n{len(self._by_key)} 个实例    可按住 Ctrl 多选")
         for name in ("单独看","隐藏","显示","定位","导出所选","AI 看所选"):
             self.buttons[name].state(["!disabled" if s&self.index.drawable else "disabled"])
-        self.buttons["元件资料"].state(["!disabled" if len(s)==1 else "disabled"])
+        self.buttons["元件资料"].state(["!disabled" if len(s)==1 and not self.standalone else "disabled"])
+        self.buttons["另开"].state(["!disabled" if s and s<=self.index.drawable else "disabled"])
         for name in ("同名件","原文件"):
             enable=len(s)==1 if name=="同名件" else bool(self.source_file())
             self.buttons[name].state(["!disabled" if enable else "disabled"])
@@ -312,6 +343,28 @@ class MeshPanel(MeshChannel,ttk.Frame):
         else:
             self.tip.set("原件不存在或有同名冲突。请选择单个文件。")
 
+    def open_selection(self,event=None):
+        ids=set(self.selected)
+        if not ids or not ids<=self.index.drawable:
+            self.tip.set("请选有显示网格的部件。可以按 Ctrl 多选。")
+            return "break"
+        label=Path(self.index.nodes[next(iter(ids))].name).stem if len(ids)==1 else f"{len(ids)}件"
+        name="所选部件-"+label[:44]+".glb"
+        try:
+            # 子窗口继承一份只读文件描述符，可独立于原装配关闭或切换。
+            script=Path(__file__).resolve().with_name("forma-f3d-studio.py")
+            with tempfile.TemporaryDirectory(dir=self.root) as temp:
+                model=Path(temp)/"selection.glb"
+                self.index.subset(ids,model,keep_tree=True,include_missing=False)
+                with model.open("rb") as stream:
+                    child=subprocess.Popen([sys.executable,script,"--mesh-stdin",name],stdin=stream,
+                                           start_new_session=True)
+            self.app.browser._watch(child,"部件独立窗口")
+            self.tip.set(f"已另开 {len(ids)} 个部件。可近似测量、查看图册或另存 GLB。")
+        except (OSError,ValueError,KeyError,IndexError,struct.error) as exc:
+            self.tip.set(f"未能打开所选网格。{exc}")
+        return "break"
+
     def select_same(self):
         if len(self.selected)==1:
             k=next(iter(self.selected))
@@ -333,13 +386,19 @@ class MeshPanel(MeshChannel,ttk.Frame):
                 enabled=len(self.selected)==1
             menu.add_command(label=title,command=cb,state="normal" if enabled else "disabled")
         menu.add_separator()
+        from sw_inspector import inspect_document
+        menu.add_command(label="新窗口看所选网格",command=self.open_selection,accelerator="Ctrl + 回车",
+                         state="normal" if self.selected and self.selected<=self.index.drawable else "disabled")
+        menu.add_command(label="查看原件设计树",command=lambda:inspect_document(self.app,p),state="normal" if p else "disabled")
         for name,cb in (("单独打开原文件",self.app.browser.open_new),("打开所在文件夹",self.app.browser.open_folder),
                         ("另存原文件副本",self.app.browser.save_copy),("复制文件路径",self.app.browser.copy_path)):
             menu.add_command(label=name,command=lambda f=cb:f(p),state="normal" if p else "disabled")
         menu.add_separator()
+        menu.add_command(label="两件间距",command=self.gap,
+                         state="normal" if len(self.selected)==2 and self.selected<=self.visible else "disabled")
         menu.add_command(label="框选部件",command=self.box_select,accelerator="Shift + 拖动")
         menu.add_command(label="元件资料",command=lambda:self.app.show_library(part=True),
-                         state="normal" if len(self.selected)==1 else "disabled")
+                         state="normal" if len(self.selected)==1 and not self.standalone else "disabled")
         menu.add_command(label="命名视图",accelerator="F8",command=self.views.open)
         menu.add_command(label="导出所选 GLB",command=self.export,state="normal" if self.selected else "disabled")
         menu.add_command(label="AI 读当前画面",command=lambda:self.capture("ask"))
@@ -520,11 +579,74 @@ class MeshPanel(MeshChannel,ttk.Frame):
                 self.after_cancel(self._drag_timer)
             self.flush_drag()
 
+    def gap(self):
+        if self.gap_job.proc:
+            self.gap_job.stop()
+            self.gap_failed("已取消两件间距计算。")
+            return
+        if len(self.selected)!=2 or self.selected-self.visible:
+            return self.gap_failed("按住 Ctrl 选两个可见零件，再点「两件间距」。")
+        if self.amount or self.cut_axis:
+            self.view(self.visible)
+        self.gap_ids=tuple(sorted(self.selected))
+        self.gap_failed("正在查找两个零件的最近表面…  再点「两件间距」可取消。")
+        try:
+            self.gap_job.run([Path(__file__).with_name("step-tool"),"mesh-clearance",self.path],
+                             self.index.gap_input(self.gap_ids),timeout=35)
+        except (OSError,ValueError) as exc:
+            self.gap_failed(str(exc))
+
+    def gap_failed(self,text):
+        self.tip.set(text)
+        self.app.status.set(text)
+
+    def gap_done(self,response):
+        if (self.closed or tuple(sorted(self.selected))!=self.gap_ids or self.amount or self.cut_axis
+                or self.selected-self.visible or self.app.reader):
+            return
+        data=json.loads(response)
+        distance=data["distance"]
+        a,b=data["points"]
+        if not 0<=distance<=1e9 or abs(math.dist(a,b)-distance)>1e-5:
+            raise ValueError("间距结果无效。")
+        if distance<1e-6:
+            self.gap_failed("两件网格接触或相交，表面间距约 0 mm。需转为实体才能判断干涉体积。")
+            return
+        if not self.measuring:
+            self.set_measure(True)
+        d=self.dims
+        if not d.fresh():
+            return
+        from dimensions import LIMIT
+        if len(d.history.rows)>=LIMIT:
+            self.gap_failed("测量记录已满，请先删除一条。")
+            return
+        d.history.select()
+        for point in (a,b):
+            d.history.pick({"point":point,"kind":"surface"})
+        d.update_reading()
+        note="两件网格最近距离，不判断实体包含和干涉体积。"
+        d.note.set(note)
+        self.app.status.set(f"表面最近距离 ≈ {distance:.5g} mm    "+note)
+
     def set_measure(self,enable):
+        previous=self.measuring
         self.measuring=enable
-        self.send("measure",enable)
-        self.app.status.set("点模型表面两处，测量显示网格上的近似距离。" if enable else
-                            "单击选中    双击单独看    左键拖动旋转    滚轮缩放    H 隐藏    Esc 恢复")
+        if enable:
+            if self.dims is None:
+                from mesh_dimensions import MeshDimensions
+                self.dims=MeshDimensions(self)
+            self.dims.begin()
+        else:
+            if self.dims and previous:
+                self.dims.end()
+            self.send("measure",False)
+            self.app.status.set("单击选中    双击单独看    左键拖动旋转    滚轮缩放    H 隐藏    Esc 恢复")
+
+    def capture(self,action):
+        if self.measuring and action=="save" and self.dims.history.rows:
+            return self.dims.save_png()
+        return super().capture(action)
 
     def measure(self):
         if self.amount:
@@ -539,6 +661,8 @@ class MeshPanel(MeshChannel,ttk.Frame):
             self.resize()
             self.push(True)
             self.set_measure(self.measuring)
+            if getattr(self,"focus_after_open",False):
+                self.zoom()
             if self.cut_axis:
                 self.flush_drag()
         elif data.get("error"):
@@ -556,19 +680,21 @@ class MeshPanel(MeshChannel,ttk.Frame):
         elif "key" in data:
             if data["key"]=="Escape":
                 self.app.escape()
+            elif self.measuring and not self.app.reader:
+                key=data["key"].lower()
+                if key=="f12":
+                    self.capture("save")
+                elif key in ("z","y","delete"):
+                    self.dims.change({"z":"undo","y":"redo","delete":"delete"}[key])
             elif not self.app.reader:
                 fn={"h":self.hide,"i":self.isolate,"f":self.zoom,"delete":self.hide,
                     "z":self.undo,"f12":lambda:self.capture("save")}.get(data["key"].lower())
                 if fn:
                     fn()
-        elif "points" in data and self.measuring:
-            pts=data["points"]
-            if len(pts)==2:
-                value=math.dist(*pts)
-                self.tip.set(f"近似距离  {value:,.2f} mm\n根据显示网格估算，点下一处重新量。")
-                self.app.status.set(f"两点约 {value:,.2f} mm    网格近似值    按 Esc 结束测距")
-            elif pts:
-                self.tip.set("已记录第一点，再点模型表面另一处。")
+        elif "meshPoint" in data and self.measuring:
+            self.dims.pick(data["meshPoint"])
+        elif "dimshot" in data and self.dims:
+            self.dims.captured(data)
         elif "capture" in data:
             self.captured(data["capture"],data.get("ok"))
 
@@ -642,9 +768,13 @@ class MeshPanel(MeshChannel,ttk.Frame):
         if self.closed:
             return
         self.closed=True
+        self.gap_job.stop()
         if self.app.reader and getattr(self.app.reader,"mesh_panel",None) is self:
             self.app.reader.close(restore=False)
         self.stop()
+        if self.dims:
+            self.dims.close()
+            self.dims=None
         self.canvas.destroy()
         self.destroy()
         self.scratch.cleanup()

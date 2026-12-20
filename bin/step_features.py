@@ -3,21 +3,26 @@
 import json
 import math
 from dataclasses import replace
+from copy import deepcopy
 import tkinter as tk
 from tkinter import ttk
 
 from design_record import vector
 from part import Part
 from feature_tools import AXES, Preview, repeat
+from feature_profiles import EXTRA, PROFILES, SIZES, summary, validate
+from feature_elements import ELEMENTS, SIZE, ElementPicker, Placement, validate as validate_elements
+from feature_sketch import HoleWizard, ProfileEditor, set_text
 
 KINDS = {"hole":"圆孔", "slot":"长圆槽", "boss":"圆柱凸台", "pocket":"矩形凹槽", "pad":"矩形凸台",
-         "fillet":"外缘圆角","chamfer":"外缘倒角","shell":"抽壳"}
+         "fillet":"外缘圆角","chamfer":"外缘倒角","shell":"抽壳", **ELEMENTS, **EXTRA}
 FINISH={"fillet":"radius","chamfer":"distance","shell":"thickness"}
 SIDES = {"+Z":"顶面", "-Z":"底面", "+X":"右面", "-X":"左面", "-Y":"前面", "+Y":"后面"}
 FIELDS = {"x":"中心 X", "y":"中心 Y", "z":"中心 Z", "depth":"深度或高度", "plane":"基准面坐标",
           "counterbore":"沉孔直径", "counter_depth":"沉孔深度", "diameter":"直径", "width":"宽度",
           "height":"长度", "corner":"圆角 R", "length":"槽总长", "angle":"槽角度 °",
-          "radius":"圆角半径 R","distance":"等距倒角","thickness":"壁厚"}
+          "radius":"圆角半径 R","distance":"等距倒角","thickness":"壁厚",
+          "tip":"末端高度", "start":"起始角 °", "sink_angle":"锥面夹角 °", "sink_diameter":"沉头大径"}
 SHAPE = {"hole":["diameter","counterbore","counter_depth"], "slot":["diameter","length","angle"],
          "boss":["diameter"],"pocket":["width","height","corner"],"pad":["width","height","corner"]}
 
@@ -27,6 +32,18 @@ def describe(op):
     side=SIDES[face]
     if "plane" in op:
         side+=f" {face[1]}={op['plane']:g}"
+    if op["type"] in ELEMENTS:
+        validate_elements(op)
+        k=op["type"]
+        size=SIZE[k]
+        val=op[size]
+        count=f"{len(op['edges'])} 条边" if "edges" in op else f"{len(op['faces'])} 个面"
+        return (KINDS[k],side if k=="draft" else "直接点选",count,
+                f"{val:g}°" if k=="draft" else f"推拉 {val:g}" if k=="face_pull" else f"{FIELDS[size]} {val:g}","—")
+    if op["type"] in EXTRA:
+        size, depth = summary(op)
+        xy="  ".join(f"{k.upper()}={op[k]:g}" for k in AXES[face[1]])
+        return (KINDS[op["type"]],side,xy,size,depth)
     if op["type"] in FINISH:
         key=FINISH[op["type"]]
         value=op[key]
@@ -46,7 +63,7 @@ def describe(op):
     return (KINDS[kind],side,xy,size,op["depth"] or "贯穿")
 
 
-def parse_op(kind,face,fields):
+def parse_op(kind,face,fields,profiles=None):
     data={"type":kind,"face":face}
     for key,value in fields.items():
         if key=="plane" and not value.strip():
@@ -57,11 +74,22 @@ def parse_op(kind,face,fields):
             raise ValueError(FIELDS[key]+"请填写数字。") from None
         if not math.isfinite(num) or abs(num)>1e6:
             raise ValueError("请输入有效范围内的有限数字。")
-        if key in (*FINISH.values(),"diameter","width","height","length") and num<=1e-6:
+        if key in (*FINISH.values(),"diameter","width","height","length") and num<=1e-6 and kind!="face_pull":
             raise ValueError(FIELDS[key]+"必须大于 0。")
         if key in ("counterbore","counter_depth","corner","depth") and num<0:
             raise ValueError(FIELDS[key]+"不能小于 0。")
         data[key]=num
+    if kind in ELEMENTS:
+        if kind!="draft":
+            del data["face"]
+        data.update(deepcopy(profiles or {}))
+        validate_elements(data)
+        return data
+    if kind in EXTRA:
+        if profiles:
+            data.update(deepcopy(profiles))
+        validate(data)
+        return data
     if kind in ("pad","boss") and not data["depth"]:
         raise ValueError("凸台高度必须大于 0。")
     if kind=="slot" and data["length"]<=data["diameter"]:
@@ -90,7 +118,7 @@ class StepFeatures(tk.Toplevel):
         self.on_rebuild=on_rebuild
         self.app=app
         self.base=base
-        self.operations=[dict(op) for op in operations]
+        self.operations=deepcopy(operations)
         self.previous=[]
         self.following=[]
         self.metrics=metrics
@@ -128,8 +156,8 @@ class StepFeatures(tk.Toplevel):
         rows.pack(fill="both",expand=True)
         self.tree=table=ttk.Treeview(rows,columns=("index","kind","face","xy","size","depth"),
                                     show="headings",height=8,selectmode="browse")
-        for key,label,width in (("index","顺序",55),("kind","特征",90),("face","基准",110),
-                                ("xy","中心",145),("size","尺寸",170),("depth","深度 / 高",95)):
+        for key,label,width in (("index","顺序",55),("kind","特征",102),("face","基准",110),
+                                ("xy","中心",145),("size","尺寸",183),("depth","深度 / 高",95)):
             table.heading(key,text=label)
             table.column(key,width=round(width*app.scale_ui),minwidth=38)
         table.tag_configure("off",foreground="#8293a6")
@@ -152,6 +180,7 @@ class StepFeatures(tk.Toplevel):
             table.bind("<<TreeviewSelect>>",self.update_repeat)
         self.bind("<Escape>",lambda _:self.destroy())
         self.refresh(0)
+        self.place_center()
         if on_rebuild:
             self.title("编辑所选实体")
             self.hint.set("仅修改所选实体。完成后点“放回装配预览”，检查整体再另存。")
@@ -179,11 +208,11 @@ class StepFeatures(tk.Toplevel):
 
     def update_repeat(self,event=None):
         i=self.selected()
-        active=i is not None and i<len(self.operations) and self.operations[i]["type"] not in FINISH
+        active=i is not None and i<len(self.operations) and self.operations[i]["type"] not in (*FINISH,*ELEMENTS)
         self.repeat_btn.state(["!disabled" if active else "disabled"])
 
     def snapshot(self):
-        return self.stock,[op.copy() for op in self.operations],self.selected() or 0
+        return self.stock,deepcopy(self.operations),self.selected() or 0
 
     def before_change(self):
         self.previous.append(self.snapshot())
@@ -325,104 +354,354 @@ class StepFeatures(tk.Toplevel):
             return
         else:
             original=self.operations[i]
-        self.form=window=tk.Toplevel(self)
-        window.title("添加特征" if new else "修改特征")
-        window.transient(self)
-        window.grab_set()
-        form=ttk.Frame(window,padding=16)
-        form.pack(fill="both",expand=True)
+        self.form = FeatureEntry(self, i, original, new, bool(seed))
+        return self.form
+
+    def place_center(self):
+        fit_dialog(self,self.app)
+
+
+def fit_dialog(window, parent):
+    """Keep action buttons on the screen even if the active window is near an edge."""
+    window.update_idletasks()
+    width = min(window.winfo_reqwidth(),window.winfo_screenwidth()-34)
+    height = min(window.winfo_reqheight(),window.winfo_screenheight()-75)
+    x = max(0,min(parent.winfo_rootx()+(parent.winfo_width()-width)//2,window.winfo_screenwidth()-width-8))
+    y = max(0,min(parent.winfo_rooty()+(parent.winfo_height()-height)//2,window.winfo_screenheight()-height-56))
+    window.geometry(f"{width}x{height}+{x}+{y}")
+
+
+class FeatureEntry(tk.Toplevel):
+    def __init__(self, dialog, index, original, new, seeded):
+        super().__init__(dialog)
+        self.title("添加特征" if new else "修改特征")
+        self.transient(dialog)
+        self.grab_set()
+        self.dialog, self.index, self.original = dialog,index,original
+        self.seeded = seeded
+        self.kind = tk.StringVar(self,KINDS[original.get("type","hole")])
+        self.side = tk.StringVar(self,SIDES[original.get("face","+Z")])
+        self.entries = dialog.entries = {}
+        dialog.fields_selector = {}
+        self.previous_face = self.previous_kind = self.sketch = self.picker = None
+        self.picks = {g:deepcopy(original[g]) for g in ("faces","edges") if g in original}
+        self.profiles = {}
+        self.saved = {}
+        self.quick_buttons = {}
+        self.tip = tk.StringVar(self)
+        self.s = dialog.app.scale_ui
+        box = self.box = ttk.Frame(self, padding=12)
+        box.pack(fill="both",expand=True)
+        box.columnconfigure(1,weight=1)
+        box.rowconfigure(1,weight=1)
+        bar = ttk.Frame(box)
+        bar.grid(row=0,column=0,sticky="ew",pady=(0,8))
+        self.wizard_btn = ttk.Button(bar,text="孔向导",width=-3,command=self.wizard)
+        self.wizard_btn.pack(side="left")
+        for key,text in (("extrude","拉伸"),("revolve","旋转"),("loft","放样"),("sweep","扫描"),("edge_fillet","选边面")):
+            button = ttk.Button(bar,text=text,width=-2,command=lambda k=key:self.switch(k))
+            button.pack(side="left",padx=(3,0))
+            self.quick_buttons[key]=button
+        self.left = form = ttk.Frame(box)
+        form.grid(row=1,column=0,sticky="nsew")
         form.columnconfigure(1,weight=1)
-        kind=tk.StringVar(value=KINDS[original.get("type","hole")])
-        self.fields_selector={}
-        side=tk.StringVar(value=SIDES[original.get("face","+Z")])
-        for row,(label,field,choices) in enumerate([("特征",kind,KINDS),("方向",side,SIDES)]):
-            ttk.Label(form,text=label).grid(row=row,column=0,sticky="w",pady=5)
-            cb=ttk.Combobox(form,textvariable=field,values=tuple(choices.values()),width=18,state="readonly")
+        for row,(label,field,choices) in enumerate([("特征",self.kind,KINDS),("方向",self.side,SIDES)]):
+            ttk.Label(form,text=label).grid(row=row,column=0,sticky="w",pady=4)
+            cb=ttk.Combobox(form,textvariable=field,values=tuple(choices.values()),width=16,state="readonly",height=16)
             cb.grid(row=row,column=1,sticky="ew",padx=(16,0),pady=4)
-            cb.bind("<<ComboboxSelected>>",lambda _:fields())
-            self.fields_selector[label]=cb
-        sizes=ttk.Frame(form)
-        sizes.grid(row=2,columnspan=2,sticky="ew")
-        sizes.columnconfigure(1,weight=1)
-        tip=tk.StringVar()
-        ttk.Label(form,textvariable=tip,wraplength=round(325*self.app.scale_ui),
-                  foreground="#526783").grid(row=3,columnspan=2,pady=8,sticky="w")
-        buttons=ttk.Frame(form)
-        buttons.grid(row=4,columnspan=2,sticky="ew")
-        entries={}
-        self.entries=entries
-        previous=None
-        last_kind=None
-        def choice():
-            return next(k for k,v in KINDS.items() if v==kind.get()),next(k for k,v in SIDES.items() if v==side.get())
-        def fields():
-            nonlocal previous,last_kind
-            k,face=choice()
-            vals={key:entry.get() for key,entry in entries.items()}
-            if last_kind and last_kind!=k and k in ("pad","boss") and vals.get("depth") in ("0","0.0"):
-                vals["depth"]="5"
-            last_kind=k
-            for child in sizes.winfo_children():
-                child.destroy()
-            entries.clear()
-            defaults=dict(diameter=6,width=20,height=14,length=28,radius=2,distance=1,thickness=2,depth=5 if k in ("pad","boss") else 0)
-            for idx,axis in enumerate("xyz"):
-                defaults[axis]=round((self.metrics["min"][idx]+self.metrics["max"][idx])/2,6)
-            axis=face[1]
-            uv=AXES[axis]
-            keys=[FINISH[k],"plane"] if k in FINISH else [*uv,*SHAPE[k],"depth","plane"]
-            for row,key in enumerate(keys):
-                label=FIELDS[key]
-                if key=="diameter" and k=="slot":
-                    label="槽宽"
-                elif key=="plane":
-                    label="基准面 "+axis
-                elif key=="depth":
-                    label="凸台高度" if k in ("pad","boss") else "切除深度"
-                ttk.Label(sizes,text=label).grid(row=row,column=0,pady=3,sticky="w")
-                entry=ttk.Entry(sizes,width=15)
-                entry.grid(row=row,column=1,padx=(16,0),pady=3,sticky="ew")
-                entry.insert(0,("" if previous and previous!=face else vals.get("plane",original.get("plane","")))
-                             if key=="plane" else vals.get(key,original.get(key,defaults.get(key,0))))
-                entries[key]=entry
-            previous=face
-            plane=self.metrics["max" if face[0]=="+" else "min"]["XYZ".index(axis)]
-            hint=f"基准面留空时从 {axis}={plane:g} 开始。"
-            if k in ("pad","boss"):
-                hint+="凸台向外延伸。"
+            cb.bind("<<ComboboxSelected>>",lambda _:self.fields())
+            dialog.fields_selector[label]=cb
+        self.side_label=form.grid_slaves(row=1,column=0)[0]
+        self.sizes=ttk.Frame(form)
+        self.sizes.grid(row=2,columnspan=2,sticky="ew")
+        self.sizes.columnconfigure(1,weight=1)
+        self.message = tk.Label(form,textvariable=self.tip,wraplength=round(292*self.s),fg="#526783",
+                                bg="white",height=3,anchor="nw",justify="left")
+        self.message.grid(row=3,columnspan=2,pady=(8,0),sticky="ew")
+        self.toggle_kind=ttk.Button(form,width=-6,command=self.change_mode)
+        self.toggle_kind.grid(row=4,columnspan=2,sticky="ew",pady=(4,0))
+        buttons=ttk.Frame(box)
+        buttons.grid(row=2,column=0,columnspan=2,sticky="ew",pady=(8,0))
+        ttk.Button(buttons,text="取消",width=-4,command=self.close).pack(side="left")
+        self.apply = ttk.Button(buttons,text="应用",width=-6,command=self.accept,style="Primary.TButton")
+        self.apply.pack(side="right")
+        self.preview = ttk.Button(buttons,text="三维预览",width=-6,command=self.preview_update)
+        self.preview.pack(side="right",padx=6)
+        self.locate_btn=ttk.Button(buttons,text="模型上定位",width=-5,command=self.locate)
+        self.locate_btn.pack(side="left",padx=5)
+        self.bind("<Escape>",lambda _:self.close())
+        self.bind("<Return>",lambda _:self.accept())
+        self.bind("<Control-p>",lambda _:self.preview_update())
+        self.bind("<Control-z>",lambda _:self.sketch.undo() if self.sketch else self.picker.undo() if self.picker else None)
+        self.bind("<Control-y>",lambda _:self.sketch.redo() if self.sketch else None)
+        self.protocol("WM_DELETE_WINDOW",self.close)
+        self.fields()
+
+    def choice(self):
+        return (next(k for k,v in KINDS.items() if v==self.kind.get()),
+                next(k for k,v in SIDES.items() if v==self.side.get()))
+
+    def switch(self, kind):
+        self.kind.set(KINDS[kind])
+        self.fields()
+
+    def change_mode(self):
+        k,_=self.choice()
+        if k in PROFILES:
+            self.switch(k.removesuffix("_cut") if k.endswith("_cut") else k+"_cut")
+
+    def fields(self):
+        k,face=self.choice()
+        mode=k.split("_")[0]
+        original_kind=self.original.get("type","hole")
+        if self.sketch:
+            try:
+                self.sketch.commit_fields()
+            except ValueError as exc:
+                self.kind.set(KINDS[self.previous_kind])
+                self.side.set(SIDES[self.previous_face])
+                self.alert(exc)
+                return
+        vals={key:e.get() for key,e in self.entries.items()}
+        if self.previous_kind:
+            self.saved[self.previous_kind]=vals
+        if self.picker and k not in ELEMENTS:
+            self.picker.destroy()
+            self.picker=None
+        if self.sketch:
+            self.profiles[self.sketch.mode]=deepcopy(self.sketch.profiles)
+            self.sketch.destroy()
+            self.sketch=None
+        for child in self.sizes.winfo_children():
+            child.destroy()
+        self.entries.clear()
+        positive=k in ("boss","pad","extrude","loft","loft_cut","rib")
+        defaults=dict(diameter=3 if mode=="sweep" else 6,width=20,height=14,length=28,radius=2,distance=1,
+                      thickness=2,depth=5 if positive else 0,corner=3 if mode=="sweep" else 0,
+                      angle=360 if mode=="revolve" else 0,sink_angle=90,sink_diameter=12)
+        for idx,axis in enumerate("xyz"):
+            defaults[axis]=round((self.dialog.metrics["min"][idx]+self.dialog.metrics["max"][idx])/2,6)
+        if k=="rib":
+            defaults.update(depth=10,length=20,thickness=3,tip=0)
+        axis=face[1]
+        uv=AXES[axis]
+        if k in (*ELEMENTS,*FINISH):
+            self.locate_btn.pack_forget()
+        elif not self.locate_btn.winfo_manager():
+            self.locate_btn.pack(side="left",padx=5)
+        self.side_label.configure(text="拔模方向" if k=="draft" else "方向")
+        for widget in (self.side_label,self.dialog.fields_selector["方向"]):
+            if k in ELEMENTS and k!="draft":
+                widget.grid_remove()
             else:
-                hint+="深度 0 贯穿。"
+                widget.grid()
+        if k in ELEMENTS:
+            keys=[SIZE[k]]
+            if k=="draft":
+                defaults["angle"]=3
+                keys.append("plane")
+        elif k in FINISH:
+            keys=[FINISH[k],"plane"]
+        elif k in EXTRA:
+            keys=[*uv,*SIZES[mode],"plane"]
+        else:
+            keys=[*uv,*SHAPE[k],"depth","plane"]
+        for row,key in enumerate(keys):
+            label=FIELDS[key]
+            if k=="rib" and key!="plane":
+                label=("起点 "+key.upper()) if key in uv else {
+                    "length":"筋板长度","thickness":"筋板厚度","depth":"起点高度","tip":"末端高度","angle":"延伸角 °"}[key]
+            elif k=="face_pull":
+                label="推拉距离"
+            elif key=="diameter" and k=="slot":
+                label="槽宽"
+            elif key=="diameter" and mode=="sweep":
+                label="截面直径"
+            elif key=="corner" and mode=="sweep":
+                label="弯曲半径"
+            elif key=="plane":
+                label=("中性面 " if k=="draft" else "基准面 ")+axis
+            elif k=="draft" and key=="angle":
+                label="拔模角 °"
+            elif key=="depth":
+                label="凸台高度" if positive and not k.endswith("_cut") else "切除深度"
+            elif key=="angle" and mode in SIZES:
+                label={"revolve":"旋转量 °","sweep":"路径方位 °"}.get(mode,"平面转角 °")
+            elif key in uv and k in PROFILES:
+                label=("轴心 " if mode=="revolve" else "原点 ")+key.upper()
+            ttk.Label(self.sizes,text=label).grid(row=row,column=0,pady=3,sticky="w")
+            e=ttk.Entry(self.sizes,width=13)
+            e.grid(row=row,column=1,padx=(16,0),pady=3,sticky="ew")
+            if key=="plane":
+                if self.previous_face and self.previous_face!=face:
+                    value=""
+                elif k=="draft" or self.previous_kind=="draft":
+                    value=self.saved.get(k,{}).get(key,self.original.get(key,"") if k==original_kind else "")
+                else:
+                    value=vals.get("plane",self.original.get("plane","") if original_kind!="draft" else "")
+            elif key in uv:
+                value=vals.get(key,self.saved.get(k,{}).get(key,self.original.get(key,defaults[key])))
+            elif key in self.saved.get(k,{}):
+                value=self.saved[k][key]
+            elif k==original_kind or (k in PROFILES and mode==original_kind.split("_")[0]):
+                value=self.original.get(key,defaults.get(key,0))
+            elif k in PROFILES and self.previous_kind in PROFILES and mode==self.previous_kind.split("_")[0]:
+                value=vals.get(key,defaults.get(key,0))
+                if key=="depth" and positive and value in ("0","0.0"):
+                    value=defaults["depth"]
+            elif key=="diameter" and mode!="sweep" and self.previous_kind in ("hole","slot","countersink","boss"):
+                value=vals.get(key,defaults[key])
+            else:
+                value=defaults.get(key,0)
+            e.insert(0,value)
+            self.entries[key]=e
+        self.previous_face, self.previous_kind=face,k
+        plane=self.dialog.metrics["max" if face[0]=="+" else "min"]["XYZ".index(axis)]
+        hint=f"基准面留空时从 {axis}={plane:g} 开始。"
+        self.toggle_kind.grid_remove()
+        if k in ELEMENTS:
+            if self.picker:
+                self.picker.stage(k)
+            else:
+                self.picker=ElementPicker(self.box,self,k,self.picks)
+                self.picker.grid(row=0,rowspan=2,column=1,sticky="nsew",padx=(16,0))
+            group=ttk.Frame(self.sizes)
+            group.grid(row=len(keys),columnspan=2,pady=(12,0),sticky="ew")
+            group.columnconfigure((0,1),weight=1)
+            for index,(key,label) in enumerate(ELEMENTS.items()):
+                btn=ttk.Button(group,text=label,width=-5,command=lambda v=key:self.switch(v))
+                btn.grid(row=index//2,column=index%2,padx=2,pady=2,sticky="ew")
+                if key==k:
+                    btn.state(["disabled"])
+                self.quick_buttons["pick_"+key]=btn
+            hint={"face_pull":"点选一个平面，可选斜面。正数沿面法线拉出，负数切入。沿原面轮廓保留孔洞。",
+                  "face_shell":"点选要去掉的面，向内抽壳。可多选。建议先抽壳，再开孔。",
+                  "draft":"点选平行于拔模方向的侧壁。中性面留空取反向一端，正角沿拔模方向收窄，负角放宽。"
+                  }.get(k,"点选一条或多条边，橙色表示已选。相切边可能一起变化。点三维预览核对。")
+        elif k in PROFILES:
+            cut=k.endswith("_cut")
+            self.toggle_kind.configure(text="改为增加材料" if cut else "改为切除材料")
+            self.toggle_kind.grid()
+            sections=self.profiles.get(mode)
+            if not sections and mode==original_kind.split("_")[0]:
+                sections={key:self.original[key] for key in ("points","top_points") if key in self.original}
+            self.sketch=ProfileEditor(self.box,k,uv,self.entries,sections,self.s)
+            self.sketch.grid(row=0,rowspan=2,column=1,sticky="nsew",padx=(16,0))
+            hint+={
+                "extrude":"输入轮廓点或拖动顶点。"+("深度 0 表示贯穿。" if cut else "沿法线向外拉伸。"),
+                "revolve":"横轴填半径，纵轴为"+("切入" if cut else "向外")+"距离。底边贴近基准面，360° 旋转整圈。",
+                "loft":"连接两截面。两边顶点数相同，按同一方向排列。"+("深度须小于板厚。" if cut else ""),
+                "sweep":"由原点沿法线"+("向内" if cut else "向外")+"，方向角从 "+uv[0].upper()+" 转向 "+uv[1].upper()+"。弯曲半径按中心线量。",
+            }[mode]
+        elif k in FINISH:
+            hint="留空取当前实体在该方向最外侧的唯一平面。"
+            hint+=("移除整面并向内抽壳。建议先抽壳再加孔槽。" if k=="shell" else
+                   "作用于整圈外缘，保留孔口。请先预览。")
+        elif k=="rib":
+            hint=f"筋板沿中心线从高端延伸。0° 指向 +{uv[0].upper()}，90° 指向 +{uv[1].upper()}。末端填 0 为三角筋，填起点高度为直筋。"
+        elif k=="countersink":
+            hint="留空自动找该孔口平面。夹角为锥面两侧总角度。深度填 0 贯穿，可用孔向导计算。"
+        else:
+            hint+="凸台向外延伸。" if k in ("pad","boss") else "深度 0 贯穿。"
             if k=="hole":
-                hint+="普通孔的两个沉孔参数填 0。"
+                hint+="普通孔的两个沉孔参数填 0。点孔向导可按实物尺寸配孔。"
             if k in ("pad","pocket","slot"):
                 hint+="平面坐标轴为 "+uv.upper()+"。"
-            if k in FINISH:
-                hint="留空取当前实体在该方向最外侧的唯一平面。"
-                hint+=("移除整面并向内抽壳。建议先抽壳再加孔槽。" if k=="shell" else
-                       "作用于整圈外缘，保留孔口。请先预览。")
-            if seed and face==seed["face"]:
-                hint="已带入点选的平面和位置，坐标可修改。"+hint
-            tip.set(hint)
-        def close():
-            window.destroy()
-            self.grab_set()
-        def apply():
+        if self.seeded and k not in ELEMENTS and face==self.original["face"]:
+            hint="已带入选面和坐标。"+hint
+        if self.original.get("suppressed"):
+            hint="该项已停用，预览时暂时启用。"+hint
+        self.message.configure(fg="#526783")
+        self.hint=hint
+        self.tip.set(hint)
+        for e in self.entries.values():
+            e.bind("<KeyRelease>",lambda _:self.clear_alert(),add="+")
+        fit_dialog(self,self.dialog.app)
+
+    def close(self):
+        self.destroy()
+        self.dialog.grab_set()
+
+    def clear_alert(self):
+        if self.message.cget("fg")=="#a3431d":
+            self.message.configure(fg="#526783")
+            self.tip.set(self.hint)
+
+    def locate(self):
+        if self.sketch:
             try:
-                op=parse_op(*choice(),{key:entry.get() for key,entry in entries.items()})
+                self.sketch.commit_fields()
             except ValueError as exc:
-                tip.set(str(exc))
+                self.alert(exc)
                 return
-            if original.get("suppressed"):
-                op["suppressed"]=True
-            self.before_change()
-            self.operations[i:i+1]=[op]
-            self.refresh(i)
-            close()
-        fields()
-        ttk.Button(buttons,text="取消",command=close).pack(side="left")
-        window.apply=ttk.Button(buttons,text="应用",command=apply,style="Primary.TButton")
-        window.apply.pack(side="right")
-        window.bind("<Escape>",lambda _:close())
-        window.bind("<Return>",lambda _:apply())
-        window.protocol("WM_DELETE_WINDOW",close)
-        return window
+        def place(face,plane,coords):
+            if face!=self.previous_face:
+                self.side.set(SIDES[face])
+                self.fields()
+            for k,v in {**coords,"plane":plane}.items():
+                set_text(self.entries[k],v)
+            self.clear_alert()
+            self.tip.set("已从模型带入位置和基准面。可再改坐标，然后点三维预览。")
+        popup=Placement(self,SIDES,place)
+        fit_dialog(popup,self.dialog.app)
+        return popup
+
+    def wizard(self):
+        k,_=self.choice()
+        values={"type":k}
+        if k in ("hole","countersink"):
+            for key,entry in self.entries.items():
+                try:
+                    number=float(entry.get())
+                except ValueError:
+                    continue
+                if math.isfinite(number) and 0<=number<=1e6:
+                    values[key]=number
+
+        def apply(data):
+            self.switch(data["type"])
+            for key in ("diameter","depth","counterbore","counter_depth","sink_diameter","sink_angle"):
+                if key in self.entries:
+                    set_text(self.entries[key],data.get(key,0))
+            self.tip.set("已带入孔向导尺寸。请确认基准面和孔位，再点三维预览。")
+        popup=HoleWizard(self,values,apply,self.s)
+        fit_dialog(popup,self.dialog.app)
+        return popup
+
+    def value(self):
+        self.clear_alert()
+        if self.sketch:
+            self.sketch.commit_fields()
+        data=parse_op(*self.choice(),{k:e.get() for k,e in self.entries.items()},
+                      self.sketch.profiles if self.sketch else self.picker.value() if self.picker else None)
+        return data
+
+    def alert(self, exc):
+        self.message.configure(fg="#a3431d")
+        self.tip.set(str(exc))
+
+    def preview_update(self):
+        try:
+            op=self.value()
+        except ValueError as exc:
+            self.alert(exc)
+            return
+        items=[*self.dialog.operations]
+        items[self.index:self.index+1]=[op]
+        self.check=Preview(self.dialog,parent=self,operations=items,index=self.index)
+        return self.check
+
+    def accept(self):
+        try:
+            op=self.value()
+        except ValueError as exc:
+            self.alert(exc)
+            return
+        if self.original.get("suppressed"):
+            op["suppressed"]=True
+        d=self.dialog
+        d.before_change()
+        d.operations[self.index:self.index+1]=[op]
+        d.refresh(self.index)
+        d.hint.set("特征已加入列表。可继续添加、预览，或重建并另存。")
+        self.close()

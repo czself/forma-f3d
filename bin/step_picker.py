@@ -60,16 +60,18 @@ class StepPicker(MeshChannel,tk.Frame):
             source=app.ui.original()
         self.init_views(source or self.path,"step")
         actions = [("返回三维",self.panel.close), ("框选部件",self.box_select), ("全部显示",self.panel.reset),("命名视图",self.views.open),
-                   ("撤销显示",self.undo),
+                   ("撤销显示",self.undo),("装配编号图",self.numbered),
                    ("定位",lambda:self.send("fit")),("淡化其他",self.fade),("爆炸视图",self.panel.explode),
                    ("剖面图",lambda:open_section(app,self.path,self.panel.record,self.panel)),
                    ("剖切",self.section), ("−",lambda:self.slide(-.05)), ("+",lambda:self.slide(.05)),
                    ("反向",self.flip), ("边线",self.edges)]
         actions.extend((label,lambda v=v:self.send("view",v)) for label,v in
                        [("正视","front"),("右视","right"),("俯视","top"),("轴测","iso"),
-                        ("正交","ortho"),("复位","iso")])
+                        ("正交","ortho"),("复位","iso"),("后视","back"),("左视","left"),("仰视","bottom")])
         actions.extend([("问当前视图",lambda:self.capture("ask")),("存图",lambda:self.capture("save")),("批注",app.markup_view),
                         ("全屏",app.fullscreen),("加入装配",self.panel.assemble_selected)])
+        if len(self.panel.bodies)>1:
+            actions.insert(2,("运动检查",self.panel.motion))
         self.toolbar(actions)
         app.update_idletasks()
         self.launch("step_pick_worker.py")

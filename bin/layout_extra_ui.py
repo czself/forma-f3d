@@ -6,6 +6,8 @@ from tkinter import filedialog, ttk
 
 import layout_extra as extra
 import layout_model as model
+import layout_source as source_files
+import mate_rules
 from properties_panel import center_window, tree, write_table
 from viewport import Viewport
 
@@ -177,7 +179,8 @@ class ChangeDialog(Dialog):
         n=sum(p["asset"]==self.source["asset"] for p in self.owner.parts)
         self.all_same=tk.BooleanVar(self,False)
         self.rename=tk.BooleanVar(self,False)
-        self.chosen=tk.StringVar(self,"请选择 STEP 或 STP 文件")
+        self.config_name=None
+        self.chosen=tk.StringVar(self,"请选择零件或子装配")
         f=self.fields
         ttk.Label(f,text="替换范围",foreground=INK).pack(anchor="w",pady=(9,7))
         for value,text in ((False,f"仅替换第 {self.selection+1} 件"),(True,f"所有同源实例，共 {n} 件")):
@@ -187,7 +190,7 @@ class ChangeDialog(Dialog):
         ttk.Separator(f).pack(fill="x",pady=10)
         ttk.Label(f,text="新原件",foreground=INK).pack(anchor="w")
         ttk.Label(f,textvariable=self.chosen,foreground=MUTED,wraplength=round(282*self.scale)).pack(anchor="w",pady=7)
-        self.choose_button=ttk.Button(f,text="选择 STEP 文件…",command=self.choose)
+        self.choose_button=ttk.Button(f,text="选择零件或工程…",command=self.choose)
         self.choose_button.pack(anchor="w",pady=(0,8))
         self.inputs.append(self.choose_button)
         rename=ttk.Checkbutton(f,text="将实例名称改为新文件名",variable=self.rename)
@@ -200,11 +203,19 @@ class ChangeDialog(Dialog):
 
     def choose(self):
         chosen=filedialog.askopenfilename(parent=self,title="选择新原件",
-            filetypes=[("STEP 零件或子装配","*.step *.stp *.STEP *.STP")])
+            filetypes=source_files.FILTERS)
         if chosen:
+            try:
+                config=source_files.choose_config(self,Path(chosen))
+            except (OSError,ValueError,OverflowError,RecursionError) as error:
+                self.note.set(str(error)[:130])
+                return
+            if config is False:
+                return
             self.changed()
+            self.config_name=config
             self.filename=Path(chosen)
-            name=self.filename.name
+            name=self.filename.name+(" · "+config if config else "")
             self.chosen.set(name if len(name)<=35 else name[:17]+"…"+name[-17:])
 
     def vector(self,parent,initial):
@@ -314,13 +325,12 @@ class ChangeDialog(Dialog):
         try:
             if self.replace:
                 if not self.filename:
-                    raise ValueError("请先选择替换用的 STEP 文件。")
+                    raise ValueError("请先选择替换用的零件或工程。")
                 asset=extra.next_asset(owner.folder)
                 proposed=extra.replace_asset(owner.parts,self.selection,asset,self.all_same.get(),
-                                             extra.renamed(self.filename) if self.rename.get() else None)
-                source=self.filename
-                owner.worker("正在复制新原件…",lambda:model.copy_source(owner.folder,source,asset),
-                             lambda _:self.assemble(proposed))
+                                             source_files.instance_name(self.filename,self.config_name) if self.rename.get() else None)
+                owner.load_sources([dict(path=str(self.filename.absolute()),asset=asset,configuration=self.config_name)],
+                                   lambda:self.assemble(proposed))
             else:
                 try:
                     count=int(self.count.get())
@@ -370,6 +380,7 @@ class ChangeDialog(Dialog):
         poses=[{k:v for k,v in p.items() if k!="name"} for p in parts]
         def ready(text):
             report=json.loads(text)
+            mate_rules.check_report(parts,report)
             if not target.is_file() or len(report["components"])!=len(parts) or report["bodies"]<1:
                 raise ValueError("装配回读数量不符，请修改参数。")
             self.report,self.proposed,self.path=report,parts,target

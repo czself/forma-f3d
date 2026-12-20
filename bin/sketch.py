@@ -281,6 +281,18 @@ class Sketch(tk.Canvas):
         self.create_line(self.cx, self.cy, self.cx+26, self.cy, arrow="last", fill="#cc4555", width=2)
         self.create_line(self.cx, self.cy, self.cx, self.cy-26, arrow="last", fill="#239264", width=2)
         selected = set(self.panel.selected) if self.editable else set()
+        related=set()
+        if part.constraints and self.editable:
+            related={i for c in part.constraints if selected.intersection(c["ids"]) for i in c["ids"]}-selected
+            if moving:
+                try:
+                    holes=[replace(h,x=h.x+moving[0],y=h.y+moving[1]) if i in selected else h
+                           for i,h in enumerate(part.holes)]
+                    part=part.changed(holes=holes)
+                    moving=None
+                except ValueError:
+                    self.create_text(18,h-44*unit,anchor="w",fill="#a14406",text="此方向已约束，松开后保留原尺寸。")
+                    moving=None
         for i, hole in enumerate(part.holes):
             active = i in selected
             x, y = hole.x, hole.y
@@ -289,6 +301,10 @@ class Sketch(tk.Canvas):
             px, py = self.pixel(x, y)
             radius = max(2, self.scale_mm * hole.diameter / 2)
             ink = "#d46011" if i == self.panel.index else "#08807d" if active else "#275798"
+            if i in related:
+                ink="#08807d"
+                distance=max(radius,self.scale_mm*hole.radius)+4*unit
+                self.create_oval(px-distance,py-distance,px+distance,py+distance,outline=ink,dash=(3,3))
             style = dict(outline=ink, width=3 if active else 2,
                          fill="#a9c7ee" if hole.depth else "white")
             if hole.length:
@@ -308,6 +324,8 @@ class Sketch(tk.Canvas):
             self.create_line(px, py-5, px, py+5, fill=ink)
             if active and len(selected) == 1:
                 self.feature_dimensions(hole, x, y, unit)
+        if self.editable and part.constraints:
+            self.create_text(w-18,18*unit,anchor="e",fill="#08807d",text=f"{len(part.constraints)} 条约束")
         if len(selected) > 1:
             self.create_text(18, 18*unit, anchor="w", fill="#a14406",
                              text=f"已选 {len(selected)} 项    橙色基准 {self.panel.index+1}    拖动任一项可整体移动")
@@ -339,6 +357,7 @@ class PartPanel(ttk.Frame):
         self.selected = ()
         self.placing = False
         self.snapping = tk.BooleanVar(self, value=True)
+        self.linked = tk.BooleanVar(self,value=True)
         self.undo_stack, self.redo_stack = [], []
         self.saved = self.part
         self.sketch = Sketch(stage, self, editable=True)
@@ -420,7 +439,8 @@ class PartPanel(ttk.Frame):
         p = self.part
         self.tree.delete(*self.tree.get_children())
         profile = f"圆  Ø{p.width:g}" if p.profile == "circle" else f"矩形  {p.width:g} × {p.height:g}"
-        self.tree.insert("", "end", "base", text="草图  ·  " + profile)
+        title=p.active if p.configurations or p.active!="默认" else "草图"
+        self.tree.insert("", "end", "base", text=title+"  ·  " + profile)
         self.tree.insert("", "end", "depth", text=f"拉伸凸台   {p.depth:g} mm")
         if p.profile != "circle" and p.corner:
             self.tree.insert("", "end", "corner", text=f"圆角   R{p.corner:g}")
@@ -429,6 +449,8 @@ class PartPanel(ttk.Frame):
         for i, hole in enumerate(p.holes):
             extent = f"深 {hole.depth:g}" if hole.depth else "贯穿"
             label = f"{feature_kind(hole)} {i+1}   {feature_size(hole)}   {extent}"
+            if any(i in c["ids"] for c in p.constraints):
+                label+="   ·  约束"
             self.tree.insert("", "end", f"h{i}", text=label)
         self.select_many(i for i in self.selected if 0 <= i < len(p.holes))
 
@@ -480,7 +502,11 @@ class PartPanel(ttk.Frame):
             if ((relation.startswith("distribute") and len(self.selected) < 3) or
                     (relation == "parallel" and any(not self.part.holes[j].length for j in self.selected))):
                 button.state(["disabled"])
-        self.note.set("仅本次调整。均布固定两端中心。")
+        ttk.Checkbutton(self.fields,text="保持关系",variable=self.linked).grid(
+            row=4,column=0,columnspan=2,sticky="w")
+        ttk.Button(self.fields,text="草图约束",width=-5,command=self.relations).grid(
+            row=4,column=2,columnspan=2,sticky="ew")
+        self.note.set("保持关系可联动尺寸，取消勾选仅调整一次。")
         self.initial = {}
 
     def show_fields(self, changing_kind=False):
@@ -575,7 +601,31 @@ class PartPanel(ttk.Frame):
                 self.app.error("沉孔外径必须大于直孔直径。")
                 return False
             return self.change_hole(Hole(**values))
-        return self.commit(replace(self.part, **values))
+        return self.apply_fields(**values)
+
+    def apply_fields(self,selection=None,**updates):
+        try:
+            part=self.part.changed(**updates)
+        except ValueError as error:
+            self.app.error(str(error))
+            return False
+        return self.commit(part,selection=selection)
+
+    def sizes(self):
+        if self.placing:
+            self.app.status.set("请先放置孔或按 Esc 结束。")
+            return
+        if self.apply():
+            from config_panel import ConfigPanel
+            return ConfigPanel(self)
+
+    def relations(self):
+        if self.placing:
+            self.app.status.set("请先放置孔或按 Esc 结束。")
+            return
+        if self.apply():
+            from sketch_constraints import Constraints
+            return Constraints(self)
 
     def modified(self):
         return {name: entry.get() for name, entry in self.entries.items()} != self.initial
@@ -584,7 +634,7 @@ class PartPanel(ttk.Frame):
         holes = list(self.part.holes)
         i = len(holes) if self.placing else self.index
         holes[i:i+1] = [hole]
-        return self.commit(replace(self.part, holes=holes), i)
+        return self.apply_fields((i,),holes=holes)
 
     def add(self):
         if not self.placing and not self.apply():
@@ -616,15 +666,15 @@ class PartPanel(ttk.Frame):
         if self.placing:
             self.select(None)
         elif self.selected:
-            selected = set(self.selected)
-            holes = [hole for i, hole in enumerate(self.part.holes) if i not in selected]
-            self.commit(replace(self.part, holes=holes))
+            from sketch_relations import delete_holes
+            self.commit(delete_holes(self.part,self.selected))
         else:
             self.app.status.set("先在设计树或草图中选择一个孔或槽。")
 
     def relate(self, relation):
         try:
-            part = self.part.relate(self.selected, relation)
+            action=self.part.constrain if self.linked.get() else self.part.relate
+            part = action(self.selected, relation)
         except ValueError as error:
             self.app.error(str(error))
             return False

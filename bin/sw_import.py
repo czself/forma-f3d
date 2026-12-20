@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """本地调用独立的 sld2step 命令。只让可核验的完整实体参与后续建模。"""
 
-import io
 import json
 import os
 from pathlib import Path
@@ -9,8 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
-
-from PIL import Image
+import time
 
 READER = Path.home()/".local/share/forma-f3d/sld2step/54635259f05d89c889979410c15879ea721b646d"
 PYTHON = READER/"venv/bin/python"
@@ -18,7 +16,6 @@ STEP = Path(__file__).with_name("step-tool")
 SW_MODEL = {".sldprt", ".sldasm"}
 SW_DRAWING = ".slddrw"
 MAX_FILE = 150*1024*1024
-PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def package(root, folder):
@@ -59,40 +56,52 @@ def run(command, cwd, timeout=120):
                           stdin=subprocess.DEVNULL, timeout=timeout)
 
 
-def thumbnail(src, out):
-    # Ask the installed reader for the embedded PNG or DIB. Do not load local
-    # Python modules from the CAD directory or use the document as a script.
+def reader_preview(src):
+    """旧版本容器的预览沿用独立的本地读取器，两个格式都交给像素校验。"""
+    if not PYTHON.is_file():
+        return
+    from sw_drawing_data import best_image
     program = """
 import sys
 from sldprt2xt.container import open_container
 data = open_container(sys.argv[1], lambda n:n in ('PreviewPNG','Preview'))
-picture = data.get('PreviewPNG') or data.get('Preview')
-if picture and picture.size <= 32 * 1024 * 1024:
-    sys.stdout.buffer.write(picture.data)
+for name in ('PreviewPNG','Preview'):
+    picture = data.get(name)
+    raw = picture.data if picture and picture.size <= 32 * 1024 * 1024 else b''
+    sys.stdout.buffer.write(len(raw).to_bytes(4, 'little') + raw)
 """
-    if PYTHON.is_file():
-        data = run([PYTHON, "-I", "-c", program, src], READER, 25).stdout
-    else:
-        try:
-            import olefile
-            with olefile.OleFileIO(str(src)) as storage:
-                stream = "PreviewPNG" if storage.exists("PreviewPNG") else "Preview"
-                data = storage.openstream(stream).read(32*1024*1024)
-        except (ImportError, OSError, ValueError, TypeError):
-            return False
-    try:
-        raw = data if data.startswith(PNG) else data[4:]
-        with Image.open(io.BytesIO(raw), formats=["PNG", "DIB"]) as image:
-            if image.width*image.height > 25_000_000:
-                return False
-            image.thumbnail((3500, 3500))
-            image.convert("RGBA").save(out, format="PNG")
-        return True
-    except (OSError, ValueError, Image.DecompressionBombError):
+    data = run([PYTHON, "-I", "-c", program, src], READER, 25).stdout
+    streams = {}
+    for name in ("PreviewPNG", "Preview"):
+        n = int.from_bytes(data[:4], "little")
+        if n > 32*1024*1024 or len(data) < 4+n:
+            return
+        streams[name] = data[4:4+n]
+        data = data[4+n:]
+    return best_image(streams, streams)
+
+
+def thumbnail(src, out):
+    from sw_drawing_data import best_image, stored_streams, write_png
+    streams = stored_streams(src, drawing=False)
+    image = best_image(streams, streams) or reader_preview(src)
+    if image is None:
         return False
+    write_png(out, image)
+    return True
 
 
-def convert(src, target, work):
+def remaining(deadline,limit):
+    """A fast open shares one time allowance across conversion and validation."""
+    if deadline is None:
+        return limit
+    left=deadline-time.monotonic()
+    if left<=0:
+        raise subprocess.TimeoutExpired("SolidWorks",limit)
+    return min(left,limit)
+
+
+def convert(src, target, work, deadline=None):
     if not PYTHON.is_file():
         raise ValueError("未安装本地转换组件，请运行 bin/install-sw-import.sh。")
     assembly = src.suffix.lower() == ".sldasm"
@@ -107,7 +116,7 @@ def convert(src, target, work):
         args.extend(["--root", folder])
     else:
         args.append("--json")
-    result = run([*args, src, "-o", work], work)
+    result = run([*args, src, "-o", work], work,timeout=remaining(deadline,120))
     data = result.stdout.decode("utf-8", "replace")
     output = work/(src.stem+".step")
     if result.returncode or not output.is_file() or not output.stat().st_size:
@@ -137,7 +146,7 @@ def convert(src, target, work):
                 notices.append("存在近似重建的曲面，请复核尺寸。")
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             raise ValueError("无法核对转换结果。") from e
-    check = run([STEP, "inspect", output], work, timeout=65)
+    check = run([STEP, "inspect", output], work, timeout=remaining(deadline,65))
     if check.returncode:
         raise ValueError("转换结果未形成可检查的实体。")
     metrics = json.loads(check.stdout)["metrics"]
@@ -159,7 +168,7 @@ def convert(src, target, work):
             "notices":notices, "assembly":assembly}
 
 
-def read_sw(src, folder, mode="auto"):
+def read_sw(src, folder, mode="auto", *, deadline=None):
     src, folder = src.resolve(), folder.resolve()
     if not src.is_file() or src.stat().st_size > MAX_FILE or src.suffix.lower() not in SW_MODEL | {SW_DRAWING}:
         raise ValueError("请使用小于 150 MB 的 SolidWorks 零件、装配或工程图。")
@@ -170,12 +179,17 @@ def read_sw(src, folder, mode="auto"):
     if src.suffix.lower() in SW_MODEL and mode != "preview":
         try:
             with tempfile.TemporaryDirectory(dir=folder) as work:
-                return convert(src, folder/"model.step", Path(work))
+                return convert(src, folder/"model.step", Path(work),deadline)
         except (ValueError, OSError, subprocess.TimeoutExpired) as e:
-            if mode == "solid":
+            if mode in ("solid","open"):
                 raise
             note = str(e) if isinstance(e, ValueError) else "三维转换未能完成。"
-    if mode != "solid" and thumbnail(src,folder/"preview.png"):
+    if mode != "solid" and src.suffix.lower() == SW_DRAWING:
+        from sw_drawing_data import prepare_drawing
+        result = prepare_drawing(src, folder, lambda: reader_preview(src))
+        if result:
+            return result
+    elif mode != "solid" and thumbnail(src,folder/"preview.png"):
         return {"type":"picture", "notices":[note] if note else [],"complete":False}
     raise ValueError(note or "文件没有可读的内嵌预览。请将图纸另存为 PDF，三维模型另存为 STEP。")
 
@@ -183,9 +197,9 @@ def read_sw(src, folder, mode="auto"):
 if __name__=="__main__":
     try:
         src, folder, mode = sys.argv[1:]
-        if mode not in ("preview","solid","auto"):
+        if mode not in ("preview","solid","auto","open"):
             raise ValueError("导入方式有误。")
-        info = read_sw(Path(src), Path(folder), mode)
+        info = read_sw(Path(src), Path(folder), mode,deadline=time.monotonic()+4 if mode=="open" else None)
         if mode=="solid" and not info["complete"]:
             raise ValueError(" ".join(info["notices"])+" 已停止建模。")
         print(json.dumps(info, ensure_ascii=False))

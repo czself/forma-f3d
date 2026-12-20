@@ -47,20 +47,43 @@ def read_tree(kit, src):
     return ET.fromstring(raw)
 
 
-def placements(root, overrides=None, labels=None):
-    """Use the active configuration, including the instance number in every path."""
-    models = {node.get("id"):node for node in root.iter(NS+"swModel")}
-    files = {node.get("id"):node for node in root.iter(NS+"swFile")}
+def configuration_node(root, name=None):
     configs = list(root.iter(NS+"swConfiguration"))
     if not configs:
         raise ValueError("装配缺少保存配置。")
-    active = next((c for c in configs if c.get("swMostRecentConfiguration")=="YES"),configs[0])
+    if name is None:
+        return next((c for c in configs if c.get("swMostRecentConfiguration")=="YES"),configs[0])
+    matches = [c for c in configs if c.get("swName")==name]
+    if len(matches)!=1 or not name or len(name)>256:
+        raise ValueError("装配配置不存在或重名。")
+    if matches[0].get("swConfigurationNeedsUpdate")=="YES":
+        raise ValueError("此配置标记为需要重建，请先在原软件中更新并保存。")
+    return matches[0]
+
+
+def model_box(model):
+    """Return part-local XYZ bounds in mm, independent of the occurrence transform."""
+    try:
+        values = tuple(float(x)*1000 for x in model.get("swBoundingBox","").split())
+        if (len(values)==6 and all(abs(v)<1e8 for v in values)
+                and all(values[i] < values[i+3] for i in range(3))):
+            return values
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def placements(root, overrides=None, labels=None, configuration=None, details=None):
+    """Resolve instance transforms in one explicit or most recently saved configuration."""
+    models = {node.get("id"):node for node in root.iter(NS+"swModel")}
+    files = {node.get("id"):node for node in root.iter(NS+"swFile")}
+    active = configuration_node(root, configuration)
     found = {}
     skipped = 0
     visited = properties = 0
     hidden = set()
 
-    def visit(ref_id, path, parent, parents, chain, inherited=False):
+    def visit(ref_id, path, parent, parents, chain, inherited=False, excluded=False, virtual=False):
         nonlocal skipped,visited,properties
         if ref_id in chain or len(chain)>48 or ref_id not in models:
             raise ValueError("装配树存在无效的层级引用。")
@@ -81,6 +104,8 @@ def placements(root, overrides=None, labels=None):
                 skipped += 1
                 continue
             is_hidden = inherited or ref.get("swHidden")=="YES"
+            no_bom = excluded or ref.get("swExcludeFromBOM")=="YES"
+            is_virtual = virtual or ref.get("swIsVirtualComponent")=="YES"
             key = ref.get("swModelRef")
             if key not in models or models[key].get('swFileRef') not in files:
                 raise ValueError('装配里有无法定位的组件。')
@@ -91,6 +116,9 @@ def placements(root, overrides=None, labels=None):
             instance = path + ((name+"-"+number).casefold(),)
             if labels is not None:
                 labels[instance]=name+"-"+number
+            if details is not None:
+                details[instance] = dict(box=model_box(model), excluded=no_bom,
+                                         virtual=is_virtual, reference=ref.get("swComponentReference",""))
             frame = np.array(ref.get("swTransform","").split(),dtype=float).reshape(4,4)
             # SW uses row vectors. glTF serializes the transposed matrix column first.
             frame = frame @ parent
@@ -99,15 +127,25 @@ def placements(root, overrides=None, labels=None):
                 raise ValueError("装配里有无效的组件位置。")
             filename = PureWindowsPath(file.get("swPath","")).name.casefold()
             if file.get("swDocType")=="ASSEMBLY":
-                visit(key,instance,frame,parents+(filename,),chain|{ref_id},is_hidden)
+                visit(key,instance,frame,parents+(filename,),chain|{ref_id},is_hidden,no_bom,is_virtual)
             else:
                 if instance in found:
                     raise ValueError("出现同名装配实例，无法可靠定位。")
                 if is_hidden:
                     hidden.add(instance)
-                found[instance] = (frame,filename,parents,ref.get("swConfigurationName",""))
+                found[instance] = (frame,filename,parents,ref.get("swConfigurationName") or model.get("swConfigurationName",""))
     visit(active.get("swModelRef"),(),np.eye(4),(),set())
     return found,hidden,skipped
+
+
+def repeated_positions(items):
+    """Flag repeated placements of the same part and configuration. Never drop instances."""
+    occurrences=defaultdict(list)
+    for path,(matrix,name,_,config) in items.items():
+        if name:
+            key=(name,config.casefold(),tuple(round(float(v),9) for v in matrix.flat))
+            occurrences[key].append(path)
+    return [group for group in occurrences.values() if len(group)>1]
 
 
 def occurrence_path(path):
@@ -154,40 +192,6 @@ class Display:
             raise ValueError("显示数据不完整。")
         return (self.xyz[start:start+n], self.normals[start:start+n],
                 self.tris[first:first+count]-np.uint32(start))
-
-
-def replacement(kit, files, path, spec, known, submodels):
-    """Prefer a complete occurrence from a nested assembly over a part's default config."""
-    _,name,parents,configuration = spec
-    for index in reversed(range(len(parents))):
-        f = files.get(parents[index])
-        if f is None:
-            continue
-        try:
-            if f not in submodels:
-                submodels.clear()
-                submodels[f] = Display(kit.decode_display_mesh_file(f))
-            nested = submodels[f]
-            owner = nested.owners.get(path[index+1:])
-            if (owner is not None and nested.complete(owner) and
-                    (known is None or nested.instances[owner].declared_face_count == known.declared_face_count)):
-                return nested.arrays(owner),"subassembly"
-        except (ValueError,KeyError,IndexError,OSError,RuntimeError):
-            continue
-    f = files.get(name)
-    if f and f.suffix.lower()==".sldprt":
-        try:
-            document = kit.parse_file(f).document
-            configs = document.configurations if document else ()
-            if len(configs)!=1 or (configuration and configs[0].name and
-                                   configs[0].name.value.casefold()!=configuration.casefold()):
-                return None
-            result = kit.decode_display_mesh_file(f)
-            if result.mesh and str(result.status)=="decoded" and not result.mesh.instances:
-                return Display(result).arrays(None),"part"
-        except (ValueError,KeyError,IndexError,OSError,RuntimeError):
-            pass
-    return None
 
 
 def assembly_color(prop):
@@ -363,88 +367,128 @@ class Scene:
             f.write(self.data)
 
 
-def build(src, files, dest, include_hidden=True):
+def build(src, files, dest, include_hidden=True, configuration=None, *, fast=False):
+    from sw_recover import Recovery, matches
     kit=library()
     progress("正在读取文件里保存的三维网格")
-    display=Display(kit.decode_display_mesh_file(src))
     scene=Scene()
-    sub=part=missing=skipped=gaps=hidden_missing=0
+    sub=part=solid=missing=skipped=gaps=hidden_missing=0
     hidden=set()
+    selected=""
+    repeats=0
+    deferred=False
+    alternate=False
     if src.suffix.lower()==".sldasm":
-        if not display.instances:
-            raise ValueError("旧版装配没有可校验的显示位置。")
         progress("正在核对装配层级和每个部件的位置")
-        overrides,labels={},{}
-        items,hidden,skipped=placements(read_tree(kit,src),overrides,labels)
+        root=read_tree(kit,src)
+        active=configuration_node(root)
+        choice=configuration_node(root,configuration)
+        alternate=choice is not active
+        selected=choice.get("swName","")[:256]
+        overrides,labels,details={},{},{}
+        items,hidden,skipped=placements(root,overrides,labels,configuration,details)
         records=[]
-        def entry(key,spec):
+        repeats=len(repeated_positions(items))
+
+        def entry(key,spec,recovered=None,partial=False):
             # Only store display names. Resolve actual sources separately in the original folder.
             chain=[labels[key[:i]] for i in range(1,len(key)+1)]
             names=[*spec[2],spec[1]]
             names=[files[name].name if files.get(name) else name for name in names]
-            return {"path":chain,"files":names,"config":spec[3],"hidden":key in hidden}
+            note=details[key]
+            return {"path":chain,"files":names,"config":spec[3],"hidden":key in hidden,
+                    "excluded":note["excluded"],"virtual":note["virtual"],
+                    "reference":note["reference"][:255],"recovered":recovered,"partial":partial}
+
         progress("正在读取装配和零件的显示颜色")
         colors=read_colors(kit,files,items,overrides)
+        try:
+            display=Display(kit.decode_display_mesh_file(src))
+        except (ValueError,RuntimeError,KeyError,IndexError,TypeError):
+            display=None
+        # Some older files store only flat tables. They cannot be assigned by order.
+        # Reuse only an occurrence whose original file, configuration and bounds agree.
+        saved=placements(root)[0] if alternate and display and display.instances else {}
         groups=defaultdict(list)
-        absent=[]
-        for path, spec in items.items():
+        for path,spec in items.items():
             if path in hidden and not include_hidden:
                 continue
-            k=display.owners.get(path)
-            if k not in display.ranges:
-                absent.append((path,spec))
+            k=display.owners.get(path) if display else None
+            detail=details[path]
+            if k is not None and k in display.ranges:
+                if alternate and (path not in saved or saved[path][1:]!=spec[1:] or
+                                  not matches(display.arrays(k),detail["box"])):
+                    k=None
             else:
-                groups[k].append((path,spec))
-        progress(f"正在准备 {len(items) if include_hidden else len(items)-len(hidden)} 个零件实例")
-        submodels={}
-        for k, entries in groups.items():
-            arrays=display.arrays(k)
-            if not display.complete(k):
+                k=None
+            if k is not None and display.complete(k):
+                group=(k,)
+            else:
+                group=(k,spec[1:],detail["box"],detail["virtual"])
+            groups[group].append((path,spec))
+        total=sum(len(v) for v in groups.values())
+        progress(f"正在准备 {total} 个零件实例")
+        recovery=Recovery(kit,files,Display,placements,read_tree,fast=fast)
+        for i,(group,entries) in enumerate(groups.items()):
+            k=group[0]
+            arrays=display.arrays(k) if k is not None else None
+            kind=None
+            if len(group)>1:
                 path,spec=entries[0]
-                progress("正在用子装配和原零件核对不完整的显示数据")
-                fixed=replacement(kit,files,path,spec,display.instances[k],submodels)
+                if i%10==0 or len(groups)<10:
+                    progress(f"正在核对原零件和保存配置  {i+1}/{len(groups)}")
+                known=display.instances[k] if k is not None else None
+                fixed=recovery.lookup(path,spec,details[path],known)
                 if fixed:
                     arrays,kind=fixed
-                    sub+=int(kind=="subassembly")
-                    part+=int(kind=="part")
-                else:
-                    gaps+=1
-            scene.add(arrays,[s[0] for _,s in entries],[colors.get(p) for p,_ in entries])
-            records.extend(entry(p,s) for p,s in entries)
-        for i,(path,spec) in enumerate(absent):
-            # A missing owner has no shared mesh identity. Check each path separately.
-            fixed=replacement(kit,files,path,spec,None,submodels) if i<32 else None
-            if fixed:
-                arrays,kind=fixed
-                scene.add(arrays,[spec[0]],[colors.get(path)])
-                records.append(entry(path,spec))
-                sub+=int(kind=="subassembly")
-                part+=int(kind=="part")
+                    sub+=len(entries)*int(kind=="subassembly")
+                    part+=len(entries)*int(kind=="part")
+                    solid+=len(entries)*int(kind=="solid")
+                elif arrays is not None:
+                    gaps+=len(entries)
+            if arrays is not None:
+                scene.add(arrays,[s[0] for _,s in entries],[colors.get(p) for p,_ in entries])
+                records.extend(entry(p,s,kind,len(group)>1 and not kind) for p,s in entries)
             else:
-                missing+=1
-                hidden_missing+=int(path in hidden)
-                scene.g.setdefault("extras",{}).setdefault("unavailable",[]).append(entry(path,spec))
+                lost=scene.g.setdefault("extras",{}).setdefault("unavailable",[])
+                for path,spec in entries:
+                    missing+=1
+                    hidden_missing+=int(path in hidden)
+                    lost.append(entry(path,spec))
+        deferred=recovery.deferred
         scene.identify(records)
     else:
+        if configuration is not None:
+            raise ValueError("单个零件只显示文件中保存的网格。")
+        display=Display(kit.decode_display_mesh_file(src))
         scene.add(display.arrays(None),[np.eye(4)],[part_color(kit,src)])
+        scene.identify([{"path":[src.stem],"files":[src.name]}])
         gaps=int(str(display.result.status)!="decoded")
     progress("正在生成可旋转的三维视图")
     scene.save(dest)
     count=len(scene.g["nodes"])
     notices=[]
+    if deferred:
+        notices.append("部分引用还未核对，点「补查引用」继续")
     if missing>hidden_missing:
         notices.append(f"{missing-hidden_missing} 个可见实例无可读网格")
     if hidden_missing:
         notices.append(f"{hidden_missing} 个隐藏实例无可读网格")
     if gaps:
         notices.append(f"{gaps} 处网格不完整")
-    if sub or part:
-        notices.append(f"子装配补显 {sub} 处，原零件补显 {part} 处")
+    if sub or part or solid:
+        notices.append("，".join(f"{label}补显 {n} 件" for label,n in
+                      (("子装配",sub),("原零件",part),("实体",solid)) if n))
+    if repeats:
+        notices.append(f"原记录有 {repeats} 组同件同位姿，见设计树")
+    if skipped:
+        notices.append(f"已压缩 {skipped} 项")
     notices.append("文件底色，材质近似" if scene.colored==count else "部分底色可读" if scene.colored else "预览配色，仅供看图")
     return dict(type="mesh",complete=False,count=count,expected=count+missing,missing=missing,
                 hiddenShown=include_hidden,hiddenCount=len(hidden),hiddenMissing=hidden_missing,
                 skipped=skipped,groups=scene.groups,triangles=scene.faces,colored=scene.colored,
-                subassembly=sub,part=part,gaps=gaps,notices=notices)
+                subassembly=sub,part=part,solid=solid,gaps=gaps,notices=notices,
+                configuration=selected,alternate=alternate,repeats=repeats,deferred=deferred)
 
 
 def restore(cache, target, key):
@@ -488,9 +532,9 @@ def restore(cache, target, key):
         return None
 
 
-def remember(cache, model, key, info):
+def remember(cache, model, key, info, *, retain=False):
     from compression import zstd
-    if model.stat().st_size<3*MB or shutil.disk_usage(cache.parent).free<400*MB:
+    if not retain and (model.stat().st_size<3*MB or shutil.disk_usage(cache.parent).free<400*MB):
         return
     with model.open("rb") as src:
         digest=hashlib.file_digest(src,"sha256").hexdigest()
@@ -500,10 +544,14 @@ def remember(cache, model, key, info):
         with zstd.open(staged,"wb",level=1) as out,model.open("rb") as src:
             out.write(json.dumps(meta,separators=(",",":")).encode()+b"\n")
             shutil.copyfileobj(src,out,MB)
-        if staged.stat().st_size>120*MB:
+        if not retain and staged.stat().st_size>120*MB:
             return
+        if staged.stat().st_size>MAX_MODEL:
+            raise ValueError("三维数据太大，不能留存。")
         staged.chmod(0o600)
         staged.replace(cache)
+    if retain:
+        return
     total=0
     for old in sorted(cache.parent.glob("view-*.zst"),key=lambda p:p.stat().st_mtime_ns,reverse=True):
         total+=old.stat().st_size
@@ -511,7 +559,7 @@ def remember(cache, model, key, info):
             old.unlink(missing_ok=True)
 
 
-def load(src, folder, include_hidden=True):
+def load(src, folder, include_hidden=True, configuration=None, *, fast=False, refresh=False, retained=True, explicit=False):
     if src.suffix.lower() not in (".sldasm",".sldprt") or not src.is_file() or src.stat().st_size>MAX_SOURCE:
         raise ValueError("SolidWorks 文件不存在或过大。")
     folder.mkdir(exist_ok=True,parents=True)
@@ -519,22 +567,35 @@ def load(src, folder, include_hidden=True):
     if target.exists() or target.is_symlink():
         raise ValueError("预览目录已被占用。")
     files=sources(src)
-    key=signature(src,files,include_hidden)
-    cache=Path(os.getenv("XDG_CACHE_HOME") or Path.home()/".cache")/"forma-f3d"/"solidworks"/("view-"+key+".zst")
+    key=signature(src,files,include_hidden,configuration)
+    if retained and not refresh and configuration is None and src.suffix.lower()==".sldasm":
+        from sw_retained import get_view
+        try:
+            info=get_view(src,files,target,include_hidden,restore,explicit=explicit,automatic=fast)
+            if info:
+                return info
+        except (ValueError,OSError,ImportError,KeyError,TypeError):
+            target.unlink(missing_ok=True)
+        if explicit:
+            raise ValueError("未找到可用的本机留存视图。")
+    cache=Path(os.getenv("XDG_CACHE_HOME") or Path.home()/".cache")/"forma-f3d"/"solidworks"/("view-6-"+key+".zst")
     try:
         cache.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-        if cache.exists():
+        if cache.exists() and not refresh:
             progress("正在打开本机三维缓存")
             info=restore(cache,target,key)
             if info:
+                info["sourceStamp"]=key
                 return info
     except (OSError,ImportError,AttributeError):
         pass
-    info=build(src,files,target,include_hidden)
-    if signature(src,files,include_hidden)!=key:
+    info=build(src,files,target,include_hidden,configuration,fast=fast)
+    info["sourceStamp"]=key
+    if signature(src,files,include_hidden,configuration)!=key:
         raise ValueError("文件已在读取时变化，请重新打开。")
     try:
-        remember(cache,target,key,info)
+        if not info.get('deferred'):
+            remember(cache,target,key,info)
     except (OSError,ImportError,AttributeError):
         pass
     return info
@@ -547,7 +608,11 @@ if __name__=="__main__":
         hard=resource.getrlimit(resource.RLIMIT_AS)[1]
         cap=2700*MB
         resource.setrlimit(resource.RLIMIT_AS,(min(cap,hard) if hard>=0 else cap,hard))
-        print(json.dumps(load(Path(sys.argv[1]).resolve(),Path(sys.argv[2]),"--saved" not in sys.argv[3:]),ensure_ascii=False))
+        options=sys.argv[3:]
+        name=next((opt.partition("=")[2] for opt in options if opt.startswith("--configuration=")),None)
+        print(json.dumps(load(Path(sys.argv[1]).resolve(),Path(sys.argv[2]),"--saved" not in options,name,
+                              fast="--fast" in options,refresh="--refresh" in options,
+                              retained="--original" not in options,explicit="--retained" in options),ensure_ascii=False))
     except ImportError:
         sys.exit("未安装快速三维预览组件。")
     except MemoryError:

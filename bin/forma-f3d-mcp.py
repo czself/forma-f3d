@@ -43,16 +43,22 @@ TOOLS = [
                        "孔用 x、y、diameter、depth，0 贯穿），可在 part 上继续用 operations 加工，也可给出 STEP 的 base 和 operations 操作列表。"
                        "另支持端面外缘 fillet、chamfer、向内抽壳 shell。仅提供 type、face 和 radius、distance、thickness 中对应的一项，可加 plane。"
                        "支持 hole、slot、pocket、boss、pad。face 从 +Z、-Z、+X、-X、+Y、-Y 中选。"
-                       "用 type、所在平面的两个坐标、depth 及 diameter 或 width、height，槽需 length、angle。",
+                       "用 type、所在平面的两个坐标、depth 及 diameter 或 width、height，槽需 length、angle。"
+                       "拉伸 extrude、放样 loft 用相对面内中心的 points 多边形和 depth，放样另加同点数的 top_points。"
+                       "旋转 revolve 使用 points 的半径与轴向距离对，angle 为旋转度数。"
+                       "扫描 sweep 用开放路径 points、diameter 和转弯半径 corner。以上四种的切除操作加 _cut 后缀。"
+                       "锥形沉头孔 countersink 用 diameter、sink_diameter、sink_angle 和 depth，0 贯穿。",
         "inputSchema": {"type": "object", "properties": {
             "script": TEXT, "part": {"type": "object"}, "base": BASE,
             "operations": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "object"}}},
             "additionalProperties": False},
     }, {
         "name": "inspect_model",
-        "description": "本机读取工作区中的完整工程、.ffasm、STEP、SLDPRT、SLDASM 或已生成目录，返回尺寸、孔径、体积和部件。也可给 pair 查询两个实体间的最小距离 (mm) 和干涉体积 (mm³)。批量检查可传 scanIds 和可选的间隙上限 clearanceMm。",
+        "description": "本机读取工作区中的完整工程、.ffasm、.ffsheet、.fpart、STEP、SLDPRT、SLDASM 或已生成目录，返回尺寸、孔径、体积和部件。也可给 pair 查询两个实体间的最小距离 (mm) 和干涉体积 (mm³)。批量检查可传 scanIds 和可选的间隙上限 clearanceMm。",
         "inputSchema": {"type": "object", "properties": {
-            "path": TEXT, "densityGcm3":{"type":"number","exclusiveMinimum":0,"maximum":1000,
+            "path": TEXT, "configuration":local_tools.CONFIG, "mateFaces":{"type":"boolean",
+                "description":"同时读取配合面。返回平面和圆柱面的编号、中心、方向、面积和孔径，供 assemble_models 的配合使用。"},
+            "densityGcm3":{"type":"number","exclusiveMinimum":0,"maximum":1000,
                 "description":"按统一密度 (g/cm³) 计算全部 STEP 实体的质量、重心和惯量。各实体独立相加，交叠部分重复计重。"},
             "scanIds":{"type":"array","minItems":2,"maxItems":2000,"items":{"type":"integer","minimum":1}},
             "clearanceMm":{"type":"number","minimum":0,"maximum":10000}, "pair":{"type":"array","minItems":2,"maxItems":2,
@@ -231,14 +237,17 @@ def build(name, args):
         return dest
 
 
-def inspect_layout(args):
+def inspect_project(args):
     from convert_model import publish
-    project=local(args["path"],{".ffasm"})
-    with local_tools.geometry(project,local,execute) as (step,extra):
+    project=local(args["path"],{".ffasm",".fpart",".ffsheet"})
+    config=args.get("configuration")
+    with local_tools.geometry(project,local,execute,configuration=config) as (step,extra):
         with tempfile.TemporaryDirectory(dir=ROOT,prefix=".forma-mcp-") as folder:
             path=Path(folder)/"project.step"
             publish(step,path)
-            content=call("inspect_model",dict(args,path=str(path)))
+            request=dict(args,path=str(path))
+            request.pop("configuration",None)
+            content=call("inspect_model",request)
             info=json.loads(content[0]["text"])
             if not ("pair" in args or "scanIds" in args):
                 info.update(extra)
@@ -259,13 +268,15 @@ def call(name, args):
                     or ("exclusiveMinimum" in schema and v<=schema["exclusiveMinimum"])):
                 raise ValueError("数值参数超出允许范围。")
             continue
-        if k not in props or type(v) is not {"array":list, "object":dict, "string":str, "integer":int}[props[k]["type"]]:
+        if k not in props or type(v) is not {"array":list, "object":dict, "string":str, "integer":int, "boolean":bool}[props[k]["type"]]:
             raise ValueError("参数类型错误或字段不受支持。")
     if name in local_tools.NAMES:
         ROOT.mkdir(parents=True,exist_ok=True)
         return local_tools.process(name,args,ROOT,local,execute)
-    if name=="inspect_model" and str(args.get("path","")).lower().endswith(".ffasm"):
-        return inspect_layout(args)
+    if name=="inspect_model" and str(args.get("path","")).lower().endswith((".ffsheet",".fpart",".ffasm")):
+        return inspect_project(args)
+    if name=="inspect_model" and "configuration" in args:
+        raise ValueError("只有 .fpart 零件可按尺寸配置生成实体。查看 SW 配置请用 read_sw_document。")
     # Allow a portable project anywhere a design folder is accepted. Its
     # extracted files live only for this call, never return a temporary path.
     for key in ("base","path","before","after"):
@@ -300,7 +311,7 @@ def call(name, args):
             raise ValueError("不能同时指定单对和批量检查。")
         if "densityGcm3" in args and ("scanIds" in args or "pair" in args):
             raise ValueError("请分开查询实体质量和间隙。")
-        if path.is_file() or "pair" in args or "scanIds" in args or "densityGcm3" in args:
+        if path.is_file() or args.get("mateFaces") or "pair" in args or "scanIds" in args or "densityGcm3" in args:
             if path.is_dir():
                 path = source(str(path),True)
             path = local(str(path), {".step", ".stp", ".sldprt", ".sldasm"})
@@ -330,6 +341,9 @@ def call(name, args):
                     density=args["densityGcm3"]
                     info["physical"]=mass_properties(info["parts"],dict.fromkeys(info["parts"],density))
                     info["physical"].update(densityGcm3=density,assumption="所有实体同一密度，相交区域重复计重")
+                if args.get("mateFaces"):
+                    faces = execute([BIN/"step-tool","mate-faces",path],local_tools.environment(),65)
+                    info["mateFaces"] = faces["faces"]
                 if note:
                     info["conversion"]=note
                 return [{"type": "text", "text": json.dumps(info, ensure_ascii=False)}]
@@ -369,7 +383,7 @@ def handle(request):
         versions = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
         protocol = params.get("protocolVersion")
         response["result"] = {"protocolVersion": protocol if protocol in versions else versions[0],
-                              "capabilities": {"tools": {}}, "serverInfo": {"name":"forma-f3d","version":"0.5.0"}}
+                              "capabilities": {"tools": {}}, "serverInfo": {"name":"forma-f3d","version":"0.6.0"}}
     elif method == "ping":
         response["result"] = {}
     elif method == "tools/list":

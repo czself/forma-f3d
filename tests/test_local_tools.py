@@ -42,6 +42,33 @@ class LocalCalls(unittest.TestCase):
         if expected:
             return json.loads(entry["content"][0]["text"])
 
+    def test_plate_variant(self):
+        from part import linked_demo
+        source=self.space/"安装板.fpart"
+        before=linked_demo().dumps()
+        source.write_text(before)
+        req={"path":source.name,"configuration":"短板"}
+        checked=self.send("inspect_model",**req,mateFaces=True)
+        self.assertEqual(checked["part"]["active"],"短板")
+        self.assertEqual(checked["metrics"]["size"],[100,80,6])
+        self.assertTrue(checked["mateFaces"])
+        items=[req,dict(req,configuration="长板",offset=[0,0,8])]
+        assembly=self.send("assemble_models",parts=items)
+        self.assertEqual(assembly["placement"]["size"],[160,80,20])
+        self.assertEqual([part["asset"] for part in assembly["instances"]],[1,2])
+        self.send("inspect_model",expected=False,path=source.name,configuration="不存在")
+        self.assertEqual(source.read_text(),before)
+
+    def test_sheet_with_faces(self):
+        import sheet_metal
+        data=sheet_metal.default()
+        result=self.send("build_sheet",**data)
+        self.assertEqual(len(result["files"]),7)
+        report=self.send("inspect_model",path=result["files"][-1],mateFaces=True)
+        self.assertTrue(report["mateFaces"])
+        self.assertEqual(report["sheet"],data)
+        self.assertEqual(report["metrics"]["size"],[59,60,40])
+
     def test_build_move_measure_export(self):
         parts=[{"path":self.source.name},{"path":self.source.name,"align":[None,None,{"index":1,"own":"min","other":"max"}],
                                             "offset":[0,0,4]}]
@@ -56,6 +83,15 @@ class LocalCalls(unittest.TestCase):
         self.assertEqual(revised["placement"]["size"],[120,80,32])
         self.assertNotEqual(revised["files"],result["files"])
         self.assertEqual(native("inspect",step)["metrics"]["size"],[120,80,36])
+
+    def test_motion_and_pose(self):
+        p=dict(path=self.box.name,moving=[2,3],fixed=[1],gap=2.5,offset=[0,0,-10],samples=6)
+        result=self.send("check_motion",**p,fraction=.8)
+        self.assertAlmostEqual(result["frames"][3]["distance"],2)
+        self.assertEqual(result["frames"][4]["overlap"],0)
+        self.assertGreater(result["frames"][5]["overlap"],1)
+        self.assertEqual(self.send("inspect_model",path=result["files"][1])["metrics"]["size"],[102,72,43])
+        self.send("check_motion",False,**dict(p,fixed=[2]))
 
     def test_inspect_select_convert(self):
         info=self.send("inspect_model",path=self.box.name,densityGcm3=1.1)

@@ -41,6 +41,8 @@ def measurement_label(values):
     if not values:
         return "再选一点即可测距"
     label=f"两点距离    {values['distance']:.6g} mm"
+    if "pitch" in values and values["axial"]>1e-5:
+        label+=f"\n平行轴中心距    {values['pitch']:.6g} mm"
     if "separation" in values:
         label+=f"\n平行面间距    {values['separation']:.6g} mm"
     elif "angle" in values:
@@ -107,7 +109,8 @@ class Measurement(Measuring,tk.Frame):
 
     def start(self):
         app=self.app
-        app.switch(app.mode,self,[("返回三维",self.back),("俯视",lambda:self.send("view","top")),
+        from mount_plate import from_measurement
+        app.switch(app.mode,self,[("返回三维",self.back),("孔位做板",lambda:from_measurement(self)),("俯视",lambda:self.send("view","top")),
             ("正视",lambda:self.send("view","front")),("右视",lambda:self.send("view","right")),
             ("左视",lambda:self.send("view","left")),("后视",lambda:self.send("view","back")),
             ("仰视",lambda:self.send("view","bottom")),("轴测",lambda:self.send("view","iso")),

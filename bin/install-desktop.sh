@@ -30,4 +30,4 @@ install -Dm 0644 forma-f3d-studio.png "$dest/icons/hicolor/128x128/apps/forma-f3
 install -m 0644 forma-f3d-project.xml "$dest/mime/packages/"
 update-mime-database "$dest/mime"
 update-desktop-database "$dest/applications"
-printf '应用菜单已更新，可用「看图建模」打开 .ff3d、.ffasm 和 .ffmark 工程。\n'
+printf '应用菜单已更新，可用「看图建模」打开 .ff3d、.ffasm、.ffsheet、.fpart 和 .ffmark 工程。\n'

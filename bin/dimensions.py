@@ -27,6 +27,15 @@ def compare_points(first,second):
     a,b=first["point"],second["point"]
     delta=[y-x for x,y in zip(a,b)]
     result={"delta":delta,"distance":math.dist(a,b)}
+    if first.get("kind")==second.get("kind")=="center":
+        def direction(axis):
+            if isinstance(axis,str):
+                return [int(name==axis) for name in "XYZ"]
+            return axis
+        n,m=map(direction,(first["axis"],second["axis"]))
+        if abs(math.fsum(x*y for x,y in zip(n,m)))>1-1e-7:
+            axial=abs(math.fsum(x*y for x,y in zip(n,delta)))
+            result.update(pitch=math.sqrt(max(0,result["distance"]**2-axial**2)),axial=axial)
     if "normal" in first and "normal" in second:
         normal=first["normal"]
         other=second["normal"]
@@ -70,8 +79,10 @@ def check_point(item,size=None):
             raise ValueError(BAD)
     if "axis" in item or kind in ("center","cylinder"):
         axis=item.get("axis")
-        if kind=="center" and axis in ("X","Y","Z") and "diameter" in item:
-            return
+        if kind=="center" and item.get("diameter",0)>0:
+            if axis in ("X","Y","Z") or (isinstance(axis,list) and len(axis)==3 and
+                    all(numeric(x,-1,1) for x in axis) and abs(math.hypot(*axis)-1)<1e-6):
+                return
         if (kind!="cylinder" or not isinstance(axis,list) or len(axis)!=3
                 or any(not numeric(x,-1,1) for x in axis)):
             raise ValueError(BAD)
@@ -90,6 +101,7 @@ class History:
     """A pair is one undo step. An unpaired click is never saved or exported."""
     def __init__(self,size=None,default=None):
         self.size=size
+        self.mesh=False
         self.default=default if numeric(default,1e-12,1e10) else None
         self.rows=[]
         self.calibration=None
@@ -208,6 +220,10 @@ class History:
 
     def caption(self,pair):
         values=self.result(pair)
+        if self.mesh:
+            if "pitch" in values and values["axial"]>.001:
+                return f"~ {approximate(values['distance'])} mm (3D)"
+            return f"~ {approximate(values['distance'])} mm"
         if self.size:
             if not self.scale:
                 return f"{values['distance']:.6g} px"
@@ -225,10 +241,17 @@ class History:
         else:
             header+=["平行面间距(mm)","平面夹角(°)","A 直径(mm)","B 直径(mm)"]+[
                 label+" "+k+"(mm)" for label in "AB" for k in axes]
+        if self.mesh:
+            header.extend(["平行轴中心距(mm)","轴向高差(mm)","测量依据"])
+            header=[name.replace("平行面间距","平行三角面间距").replace("平面夹角","三角面夹角") for name in header]
         writer.writerow(header)
         for n,pair in enumerate(self.rows,1):
             result=self.result(pair)
-            row=[n,*[KINDS[p["kind"]] for p in pair],result["distance"],
+            def label(p):
+                if self.mesh:
+                    return {"plane":"三角面","surface":"网格点"}.get(p["kind"],KINDS[p["kind"]])
+                return KINDS[p["kind"]]
+            row=[n,*[label(p) for p in pair],result["distance"],
                  "px" if self.size and not self.scale else "mm",*result["delta"]]
             if self.size:
                 basis=("校准估算" if self.calibration else "像素" if not self.scale else
@@ -236,7 +259,7 @@ class History:
                 row+=[result["direction"],basis,self.scale or ""]
             else:
                 row+=[result.get("separation",""),result.get("angle",""),*[p.get("diameter","") for p in pair]]
-            writer.writerow([*row,*[v for p in pair for v in p["point"]]])
+            writer.writerow([*row,*[v for p in pair for v in p["point"]],*([result.get("pitch",""),result.get("axial",""),"三维显示网格近似值"] if self.mesh else [])])
         return table.getvalue()
 
 class Store:

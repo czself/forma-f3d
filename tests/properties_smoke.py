@@ -36,6 +36,20 @@ def run(ui):
         dialog.save.invoke()
     assert len(list(csv.reader((d/"孔壁.csv").open(encoding="utf-8-sig"))))==len(dialog.bores)+1
     ui.snap("99-孔壁表")
+    dialog.holes.selection_set(dialog.holes.get_children())
+    mount=dialog.mount()
+    ui.pause(.15)
+    assert len(mount.part.holes)==4 and {h.diameter for h in mount.part.holes}=={10}
+    mount.margin.set("10")
+    mount.diameter.set("6.5")
+    assert (mount.part.width,mount.part.height)==(100,60)
+    ui.snap("169-按孔位做板")
+    with ui.export_to(d/"安装板.fpart"):
+        mount.save()
+    with ui.export_to(d/"安装板.csv"):
+        mount.csv()
+    assert len((d/"安装板.csv").read_text(encoding="utf-8-sig").splitlines())==5
+    mount.cancel()
     dialog.tabs.select(0)
     ui.pause(.1)
     dialog.ask_button.invoke()

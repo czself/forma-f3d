@@ -45,7 +45,7 @@ def expand_pattern(row):
     return items
 
 
-def normalize(data):
+def normalize(data,previous=None):
     if not isinstance(data, dict) or not isinstance(data.get("holes", []), list):
         raise ValueError("需要完整的矩形板或圆盘参数。")
     if data.get("profile") == "circle" and "width" in data:
@@ -58,12 +58,35 @@ def normalize(data):
         if len(holes) > 256:
             raise ValueError("一次生成最多支持 256 个孔或槽。")
     data["holes"] = holes
+    if previous is not None:
+        for k in ("active","configurations"):
+            if k in data and data[k]!=getattr(previous,k):
+                raise ValueError("AI 只能改当前配置的尺寸，请在“尺寸配置”里调整其他配置。")
+            data[k]=getattr(previous,k)
+    if previous is not None and previous.constraints:
+        if len(holes)<len(previous.holes) or data.get("constraints",previous.constraints)!=previous.constraints:
+            raise ValueError("模型更改了已约束的孔或关系，请在草图约束中先解除对应关系。")
+        data.pop("constraints",None)
+        if not {"width","height","depth","profile"}<=set(data):
+            raise ValueError("请保留板件轮廓和基本尺寸。")
+        try:
+            data["holes"]=[Hole(**row) for row in holes]
+            part=previous.changed(**data)
+        except (TypeError,KeyError,OverflowError) as exc:
+            raise ValueError("约束孔槽的数据格式无效。") from exc
+        part.validate()
+        return part
     return Part.loads(json.dumps(data))
 
 
 if __name__ == "__main__":
     try:
-        part = normalize(json.load(sys.stdin))
+        data=json.load(sys.stdin)
+        if sys.argv[1:]==["--edit"]:
+            previous=Part.loads(json.dumps(data["previous"]))
+            part=normalize(data["edit"],previous)
+        else:
+            part=normalize(data)
         print(json.dumps({"script": part.script(), "part": json.loads(part.dumps())}, allow_nan=False))
     except (TypeError, KeyError, RecursionError, OverflowError, json.JSONDecodeError):
         sys.exit("零件参数格式有误，请检查各字段和数值。")

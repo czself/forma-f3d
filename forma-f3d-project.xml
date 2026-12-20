@@ -7,6 +7,13 @@
     <sub-class-of type="application/zip"/>
     <generic-icon name="applications-graphics"/>
   </mime-type>
+  <mime-type type="application/x-forma-f3d-sheet">
+    <comment>Forma + F3D sheet metal project</comment>
+    <comment xml:lang="zh_CN">看图建模 钣金工程</comment>
+    <glob pattern="*.ffsheet" weight="80"/>
+    <sub-class-of type="application/json"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
   <mime-type type="application/x-forma-f3d-assembly">
     <comment>Forma + F3D assembly project</comment>
     <comment xml:lang="zh_CN">Forma + F3D 装配工程</comment>
@@ -19,6 +26,13 @@
     <comment xml:lang="zh_CN">Forma + F3D 看图批注</comment>
     <glob pattern="*.ffmark" weight="80"/>
     <sub-class-of type="application/zip"/>
+    <generic-icon name="applications-graphics"/>
+  </mime-type>
+  <mime-type type="application/x-forma-f3d-part">
+    <comment>Forma + F3D parametric part</comment>
+    <comment xml:lang="zh_CN">看图建模 参数化零件</comment>
+    <glob pattern="*.fpart" weight="80"/>
+    <sub-class-of type="application/json"/>
     <generic-icon name="applications-graphics"/>
   </mime-type>
   <mime-type type="application/x-solidworks-assembly">

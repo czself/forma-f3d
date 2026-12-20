@@ -14,7 +14,9 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 import layout_model as model
+import layout_source as source_files
 import layout_extra as extra
+import mate_rules
 from layout_extra_ui import ChangeDialog, InventoryDialog
 from properties_panel import center_window, tree
 from viewport import Viewport
@@ -48,7 +50,7 @@ class Layout(tk.Toplevel):
         self.run = None
         self.after_id = None
         self.busy = False
-        self.note = tk.StringVar(value="添加 STEP 零件，可在预览区拖动旋转，滚轮缩放。")
+        self.note = tk.StringVar(value="添加零件或子装配。可选 STEP、SolidWorks、板件、钣金和装配工程。")
         self.stats = tk.StringVar(value="装配预览")
         self.label = tk.StringVar()
         self.prompt = tk.StringVar()
@@ -89,7 +91,7 @@ class Layout(tk.Toplevel):
         top = ttk.Frame(outer)
         top.pack(fill="x", pady=(0,8))
         self.controls = {}
-        for label, fn in (("＋ 添加 STEP", self.add), ("单独看", self.toggle_solo), ("替换原件", self.replace),
+        for label, fn in (("＋ 添加零件", self.add), ("单独看", self.toggle_solo), ("替换原件", self.replace),
                           ("复制实例", self.duplicate), ("阵列", self.pattern), ("移除", self.remove)):
             btn = ttk.Button(top, text=label, command=fn, width=-1)
             btn.pack(side="left", padx=(0,4))
@@ -115,7 +117,8 @@ class Layout(tk.Toplevel):
         self.input = ttk.Entry(assistant, textvariable=self.prompt)
         self.input.pack(side="left", fill="x", expand=True, padx=(0,8))
         self.input.bind("<Return>", lambda _: self.ask())
-        ttk.Label(outer, text="例如“把 2 号放到 1 号正上方，间隔 5 毫米”。发送指令和各件编号、尺寸及位置，不发送文件。",
+        self.plan_hint = tk.StringVar(self)
+        ttk.Label(outer, textvariable=self.plan_hint,
                   foreground="#4e6481").pack(side="bottom", anchor="w", pady=(4,0))
         pane = ttk.Frame(outer)
         pane.pack(fill="both", expand=True)
@@ -134,7 +137,7 @@ class Layout(tk.Toplevel):
         self.view = Viewport(right, self.note.set, self.folder)
         self.view.pack(fill="both", expand=True)
         self.empty = tk.Label(self.view, bg="#e7edf5", fg="#40546d", justify="center",
-                              text="从一个零件开始\n\n添加 STEP 后，选择第二个零件试试“放到上方”。")
+                              text="从一个零件开始\n\n点“＋ 添加零件”选择工程或实体文件。\n添加第二件后，试试“放到上方”。")
         self.empty.place(relx=.5, rely=.5, anchor="center")
         editor = ttk.Frame(left)
         editor.pack(side="bottom", fill="x", pady=(5,0))
@@ -151,6 +154,9 @@ class Layout(tk.Toplevel):
         btn=ttk.Button(line,text="新窗口看原件",width=-1,command=self.open_original)
         btn.pack(side="right")
         self.controls["新窗口看原件"]=btn
+        self.mate_button=ttk.Button(line,text="面配合",width=-5,command=self.mate,style="Primary.TButton")
+        self.mate_button.pack(side="right",padx=(0,4))
+        self.controls["面配合"]=self.mate_button
         ttk.Label(line,textvariable=self.active_info,width=1,foreground="#12467e").pack(side="left",fill="x",expand=True)
         labels = ttk.Frame(editor)
         labels.pack(fill="x")
@@ -183,8 +189,8 @@ class Layout(tk.Toplevel):
                 item.grid(row=n+1, column=col, sticky="ew", padx=2)
                 cells.append(item)
             self.rules.append(cells)
-        ttk.Label(editor, text="按外形边界对齐后再偏移，转角依次绕自身中心 X、Y、Z。",
-                  foreground="#53667c").pack(anchor="w")
+        self.explain = tk.StringVar(self)
+        ttk.Label(editor,textvariable=self.explain,foreground="#53667c",width=1).pack(fill="x")
         quick = ttk.Frame(editor)
         quick.pack(fill="x", pady=(5,5))
         ttk.Label(quick,text="参照").pack(side="left")
@@ -206,23 +212,33 @@ class Layout(tk.Toplevel):
 
     def update_state(self):
         for label, btn in self.controls.items():
-            on = {"＋ 添加 STEP":True,"撤销":self.back,"重做":self.forward}.get(label, self.parts)
+            on = {"＋ 添加零件":True,"撤销":self.back,"重做":self.forward}.get(label, self.parts)
             btn.configure(state="normal" if on and not self.busy else "disabled")
         enabled = bool(self.parts) and not self.busy
-        for btn in [self.name, *self.fields, self.reset, self.discard, self.apply_btn, self.plan, self.input]:
+        mated = self.is_mated()
+        self.mate_button.configure(text="编辑配合" if mated else "面配合",
+                                   state="normal" if enabled and self.selected else "disabled")
+        self.reset.configure(text="解除配合" if mated else "恢复原始位置")
+        self.apply_btn.configure(text="应用名称" if mated else "应用位置")
+        for field in self.fields:
+            field.configure(state="readonly" if mated else "normal" if enabled else "disabled")
+        for btn in [self.name, self.reset, self.discard, self.apply_btn, self.plan, self.input]:
             btn.configure(state="normal" if enabled else "disabled")
         for idx in range(3):
             self.refresh_rules(idx)
         for btn in self.snap:
-            btn.configure(state="normal" if enabled and self.selected else "disabled")
-        self.pick.configure(state="readonly" if enabled and self.selected else "disabled")
+            btn.configure(state="normal" if enabled and self.selected and not mated else "disabled")
+        self.pick.configure(state="readonly" if enabled and self.selected and not mated else "disabled")
         self.exit.configure(text="取消任务" if self.run else "关闭", command=self.cancel if self.run else self.close,
                             state="disabled" if self.busy and not self.run else "normal")
         self.title((self.project.name if self.project else "未命名装配") +
                    (" *" if self.parts!=self.saved else "") + "    ·    装配设计")
 
+    def is_mated(self):
+        return self.selected is not None and self.selected < len(self.parts) and "mates" in self.parts[self.selected]
+
     def refresh_rules(self, index):
-        available = bool(self.selected) and not self.busy
+        available = bool(self.selected) and not self.busy and not self.is_mated()
         self.refs[index].configure(state="readonly" if available else "disabled")
         for widget in self.rules[index]:
             widget.configure(state="readonly" if available and self.ref[index].get()!="自由" else "disabled")
@@ -238,7 +254,8 @@ class Layout(tk.Toplevel):
         self.list.delete(*self.list.get_children())
         if self.parts:
             for n, (p,b) in enumerate(zip(self.parts, self.report["components"])):
-                self.list.insert("", "end", iid=str(n), values=(n+1,p["name"],self.size(b["size"])))
+                name=("◇ " if "mates" in p else "")+p["name"]
+                self.list.insert("", "end", iid=str(n), values=(n+1,name,self.size(b["size"])))
             self.stats.set(f"{len(self.parts)} 件   ·   {self.report['bodies']} 个实体   ·   "
                            f"{self.size(self.report['size'])} mm")
             self.empty.place_forget()
@@ -270,13 +287,34 @@ class Layout(tk.Toplevel):
         self.pick.configure(values=ids)
         self.attach_to.set(ids[-1] if ids else "")
         keys = {v:k for k,v in ANCHORS.items()}
+        example = "把 2 号放到 1 号正上方，间隔 5 毫米"
+        if self.is_mated():
+            offset = self.report["components"][index]["shift"]
+            rotation = [round(v,6) or 0 for v in extra.effective_angles(p,self.report["components"][index])]
+            count = len(p["mates"])
+            self.explain.set(f"已设 {count} 项配合，上方显示实际位置。点“编辑配合”调整。")
+            self.attach_to.set(str(p["mates"][0]["index"]))
+            example = f"将 {index+1} 号的绕轴角设为 30 度"
+            for n, rule in enumerate(p["mates"], 1):
+                if rule["type"] in ("plane","center"):
+                    example = f"把 {index+1} 号的第 {n} 项配合间距改为 5 毫米"
+                    break
+        else:
+            offset, rotation = p["offset"], p["rotation"]
+            self.explain.set("从第 2 件开始，可点“面配合”贴合或同轴。")
+        self.plan_hint.set(f"例如“{example}”。发送指令、编号、尺寸、位置与配合参数，不发送文件。")
         for i, rule in enumerate(p["align"]):
-            self.offset[i].set(str(p["offset"][i]))
-            self.rotation[i].set(str(p["rotation"][i]))
+            self.offset[i].set(str(offset[i]))
+            self.rotation[i].set(str(rotation[i]))
             self.refs[i].configure(values=["自由",*ids])
-            self.ref[i].set(str(rule["index"]) if rule else "自由")
-            self.own[i].set(keys[rule["own"]] if rule else "中心")
-            self.other[i].set(keys[rule["other"]] if rule else "中心")
+            if self.is_mated():
+                self.ref[i].set("配合")
+                self.own[i].set("—")
+                self.other[i].set("—")
+            else:
+                self.ref[i].set(str(rule["index"]) if rule else "自由")
+                self.own[i].set(keys[rule["own"]] if rule else "中心")
+                self.other[i].set(keys[rule["other"]] if rule else "中心")
         self.last_edit = self.raw_edit()
         self.update_state()
 
@@ -284,7 +322,8 @@ class Layout(tk.Toplevel):
         if self.busy:
             return False
         if self.last_edit != self.raw_edit():
-            self.note.set("位置输入还未生效，请点“应用位置”或“放弃输入”。")
+            label = self.apply_btn["text"]
+            self.note.set(f"输入还未生效，请点“{label}”或“放弃输入”。")
             return False
         return True
 
@@ -318,9 +357,10 @@ class Layout(tk.Toplevel):
         self.list.selection_set(row)
         self.select()
         menu=tk.Menu(self,tearoff=False)
-        for key in ("单独看","新窗口看原件","替换原件","复制实例","阵列","明细表","移除"):
+        for key in ("单独看","新窗口看原件","面配合","替换原件","复制实例","阵列","明细表","移除"):
             button=self.controls[key]
-            menu.add_command(label=button["text"],command=button.invoke)
+            menu.add_command(label=button["text"],command=button.invoke,
+                             state="disabled" if button.instate(["disabled"]) else "normal")
         def restore():
             menu.destroy()
             if not self.modal:
@@ -384,6 +424,12 @@ class Layout(tk.Toplevel):
         except OSError as error:
             self.note.set(f"打开原件失败。{error}")
 
+    def mate(self):
+        if not self.selected or not self.available() or self.modal:
+            return
+        from mate_panel import MateDialog
+        self.modal=MateDialog(self)
+
     def pattern(self):
         if self.selected is None or not self.available() or self.modal:
             return
@@ -394,6 +440,11 @@ class Layout(tk.Toplevel):
 
     def replace(self):
         if self.selected is None or not self.available() or self.modal:
+            return
+        try:
+            mate_rules.protect_replacement(self.parts, {self.selected + 1})
+        except ValueError as error:
+            self.note.set(str(error))
             return
         self.modal=ChangeDialog(self,replace=True)
 
@@ -409,6 +460,8 @@ class Layout(tk.Toplevel):
         updated = copy.deepcopy(self.parts)
         part = updated[self.selected]
         part["name"] = self.label.get().strip()
+        if "mates" in part:
+            return model.checked(updated)
         try:
             part["offset"] = [float(v.get()) for v in self.offset]
             part["rotation"] = [float(v.get()) for v in self.rotation]
@@ -439,6 +492,15 @@ class Layout(tk.Toplevel):
     def origin(self):
         if self.busy or self.selected is None:
             return
+        if self.is_mated():
+            if self.available():
+                try:
+                    proposed = extra.detached(self.parts,self.report,self.selected)
+                except ValueError as error:
+                    self.note.set(str(error))
+                    return
+                self.rebuild(proposed,self.selected,action="detach")
+            return
         proposed = copy.deepcopy(self.parts)
         p = proposed[self.selected]
         proposed[self.selected] = model.empty_pose(p["asset"],p["name"])
@@ -447,11 +509,12 @@ class Layout(tk.Toplevel):
     def duplicate(self):
         if self.selected is None or not self.available():
             return
-        proposed = copy.deepcopy(self.parts)
-        p = copy.deepcopy(self.parts[self.selected])
-        p["name"] = p["name"][:75]+" 副本"
-        proposed.append(p)
         try:
+            proposed = copy.deepcopy(self.parts)
+            p = (extra.detached(self.parts,self.report,self.selected)[self.selected]
+                 if self.is_mated() else copy.deepcopy(self.parts[self.selected]))
+            p["name"] = p["name"][:75]+" 副本"
+            proposed.append(p)
             self.rebuild(model.attach(proposed,len(proposed)-1,self.selected,0),len(proposed)-1)
         except ValueError as error:
             self.note.set(str(error))
@@ -480,29 +543,50 @@ class Layout(tk.Toplevel):
     def add(self, paths=None, *, label=None):
         if not self.available():
             return
-        paths = list(paths or filedialog.askopenfilenames(parent=self,title="选择一个或多个 STEP",filetypes=STEP))
+        paths = list(paths or filedialog.askopenfilenames(parent=self,title="选择零件或子装配，可多选",filetypes=source_files.FILTERS))
         if not paths:
             return
         if len(self.parts)+len(paths)>model.MAX_ITEMS:
             self.note.set("每个装配最多可放 128 个实例。")
             return
-        inputs = [Path(p) for p in paths]
-        proposed = copy.deepcopy(self.parts)
-        def read():
-            added = []
-            try:
-                for p in inputs:
-                    next_id = extra.next_asset(self.folder)
-                    added.append(model.copy_source(self.folder,p,next_id))
-                    name = "".join(c for c in label if c.isprintable() and c not in "/\\").strip() if label else ""
-                    proposed.append(model.empty_pose(next_id,name[:80] or extra.renamed(p)))
-                return proposed
-            except Exception:
-                for p in added:
-                    p.unlink(missing_ok=True)
-                raise
-        self.worker("正在复制 STEP，原件保持不变…",read,
-                    lambda parts:self.rebuild(parts,len(parts)-1,action="add"))
+        proposed=copy.deepcopy(self.parts)
+        free=[i for i in range(1,model.MAX_ITEMS+1) if not model.asset_path(self.folder,i).exists()]
+        if len(free)<len(paths):
+            self.note.set("原件和撤销历史已占满可用位置，请保存后重新打开。")
+            return
+        batch=[]
+        try:
+            for asset,path in zip(free,paths):
+                src=Path(path)
+                config=source_files.choose_config(self,src)
+                if config is False:
+                    return
+                name="".join(c for c in label if c.isprintable() and c not in "/\\").strip() if label else ""
+                proposed.append(model.empty_pose(asset,name[:80] or source_files.instance_name(src,config)))
+                batch.append(dict(path=str(src.absolute()),asset=asset,configuration=config))
+        except (OSError,ValueError,OverflowError,RecursionError) as error:
+            self.note.set(str(error)[:130])
+            return
+        self.load_sources(batch,lambda:self.rebuild(proposed,len(proposed)-1,action="add"))
+
+    def load_sources(self,batch,done):
+        if all(Path(row["path"]).suffix.lower() in (".step",".stp") for row in batch):
+            def copy_step():
+                added=[]
+                try:
+                    for item in batch:
+                        added.append(model.copy_source(self.folder,Path(item["path"]),item["asset"]))
+                except Exception:
+                    for target in added:
+                        target.unlink(missing_ok=True)
+                    raise
+            return self.worker("正在复制 STEP，原件保持不变…",copy_step,lambda _:done())
+        def after_read(text):
+            if json.loads(text)["count"]!=len(batch):
+                raise ValueError("新原件没有全部读入，保留上一次装配。")
+            done()
+        self.execute([sys.executable,BIN/"layout_source.py"],batch,
+                     f"正在本机读取 {len(batch)} 件并核对实体。可随时取消…",after_read,seconds=180)
 
     def collect(self):
         # Preserve input copies for all undo and redo versions, including a temporarily removed part.
@@ -531,6 +615,8 @@ class Layout(tk.Toplevel):
             self.seq += 1
             path = self.folder / f"assembly-{self.seq}.step" if proposed else None
         def commit(report):
+            if proposed:
+                mate_rules.check_report(proposed,report)
             snapshot = (self.parts,self.selected)
             if action == "open":
                 self.saved = copy.deepcopy(proposed)
@@ -561,6 +647,10 @@ class Layout(tk.Toplevel):
                 self.note.set("已按原坐标放入。若零件重叠，可选参照后点“放到上方”。")
             elif action=="ai":
                 self.note.set("AI 定位已预览，请核对位置与干涉。可撤销，尚未保存。")
+            elif action=="mate":
+                self.note.set("已应用面配合。移动参照件会自动重算，点“检查装配”可核对干涉。")
+            elif action=="detach":
+                self.note.set("已解除该件的全部面配合，保留当前位置。Ctrl + Z 可撤销。")
             elif action=="replace":
                 self.note.set("已替换原件并按既有定位关系重算。Ctrl + Z 可撤销。")
             elif action=="array":
@@ -594,7 +684,11 @@ class Layout(tk.Toplevel):
         if self.app.model_settings.source=="cc" and not env.get("FORMA_AI_COMMAND"):
             command = [sys.executable,BIN/"forma-f3d-cc-switch.py","ask-layout"]
         def received(text):
-            proposed = model.apply_plan(self.parts,model.read_plan(text))
+            try:
+                proposed = model.apply_plan(self.parts,model.read_plan(text))
+            except ValueError as error:
+                self.note.set(str(error) if "配合" in str(error) else "定位方案无效，请按编号说明位置与方向。")
+                return
             moved = [i for i,(p,q) in enumerate(zip(proposed,self.parts)) if p!=q]
             self.rebuild(proposed,moved[0] if moved else self.selected,action="ai")
         self.execute(command,{"instruction":instruction,"selection":self.selected+1,
